@@ -80,6 +80,20 @@ typedef struct {
         int place;                                 /* THEME_POPUP_BOTTOM, _MIDDLE, _TOP */
     } popup;
 
+    /* [covers]: with style = dither, every cover and picture (albums', shows', stations') is
+     * drawn in two colours, in dots, made as it is shown (nothing is kept on the card).
+     * light and dark: a role's place in THEME_COLOR_NAMES + 1 (0: an rgb, if has_*) */
+    struct {
+        int any;                                   /* the file has the section (written back by theme_format) */
+        int dither;                                /* style = dither (plain: as they are) */
+        int dot;                                   /* a dot's side, px: 1 to 4 (0: not said, 1) */
+        int tones;                                 /* how many tones a picture is cut down to, 2 to 6: plain dark, a few
+                                                    * sparse, even patterns of dots, plain light (0: not said, every
+                                                    * tone the pattern has, a smooth picture) */
+        int has_light, has_dark, role_light, role_dark;
+        uint32_t light, dark;                      /* (see theme_cover_inks for the ones not said) */
+    } covers;
+
     /* set by whoever loads it */
     char dir[256];          /* the theme's folder (its fonts are relative to it); "" = built in */
     char file[128];         /* its file, relative to the card's themes folder ("Name.theme",
@@ -103,6 +117,14 @@ const char *theme_folder(const theme_t *t);
 /* A built-in pixel family (Ark Pixel, Galmuri): one weight, crisp at whole steps, Home's icons
  * on the pixel grid by default */
 int theme_pixel_family(const char *family);
+/* The theme's font has a heavier cut, for bold: its own font's [font] file_title, or a built-in family
+ * of two weights (VT323, Ark Pixel and Galmuri have one: bold is drawn as it is) */
+int theme_has_bold(const theme_t *t);
+
+/* [covers] style = dither: 1, and the two colours its pictures are drawn in (a picture's bright
+ * parts in *light, its dark ones in *dark): those the theme says, else the lighter and the darker
+ * of its text and bg; and a dot's side in px. 0: covers are drawn as they are. */
+int theme_cover_inks(const theme_t *t, uint32_t *light, uint32_t *dark, int *dot);
 
 /* Parse theme text. Returns 0 on success; on error writes a message to err. */
 int theme_parse(const char *text, theme_t *t, char *err, size_t errcap);
@@ -115,6 +137,12 @@ int theme_load_file(const char *path, theme_t *t, char *err, size_t errcap);
  * THEME_PATH_SEPARATOR if it has a "\" or ":" ("img\wood.png", "C:a.png": "/" between folders) */
 enum { THEME_PATH_OK, THEME_PATH_OUTSIDE, THEME_PATH_SEPARATOR };
 int theme_path_check(const char *name);
+/* What the readers of a theme's files share (theme.ini's here, a layout's in layout_parse.c): s without the
+ * spaces at its ends (cut in place, where its first word starts); v's place among the n words opts
+ * (-1: not one of them); and a colour written #RRGGBB into *out (0; or -1 and *out as it was) */
+char *theme_trim(char *s);
+int theme_pick(const char *v, const char *const *opts, int n);
+int theme_hex_color(const char *v, uint32_t *out);
 
 /* A font file of a theme's (path: where it is; name: as theme.ini names it), checked as the
  * player uses it: a file of 1 byte to THEME_FONT_FILE_MAX with a table of characters it can read
@@ -155,6 +183,12 @@ uint32_t theme_fit(uint32_t c, uint32_t bg, double min);
 void theme_make(theme_t *t, int dark, int hue, int sat);
 void theme_accent(theme_t *t, int hue, int sat);
 
+/* The colour of a key's name in a hint ("Play: 7 days"): the theme's accent (signal),
+ * or its text colour where the accent wouldn't read on the background. */
+uint32_t theme_key_color(const theme_t *t);
+/* ...and whether that colour reads on another ground (a popup's, a highlighted row's):
+ * where it doesn't, the name is in the text's own colour there. */
+int theme_key_reads(const theme_t *t, uint32_t ground);
 /* WCAG contrast ratio between two colours after RGB565 quantization. */
 double theme_contrast(uint32_t a, uint32_t b);
 /* Colour as the panel shows it (RGB565 expanded back to 8 bits per channel). */

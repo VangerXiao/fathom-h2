@@ -30,6 +30,20 @@ int  lang_count(void);
  * names in a translation's own order of words. Only %s: a translation is
  * never used as a printf format. */
 void lang_fill(char *out, size_t cap, const char *fmt, const char *a, const char *b);
+/* A key's name in a hint is written between angle brackets, here and in a language's
+ * file: "<Play>: 7 days", "Hold <Back>". On the screen the brackets aren't shown and the
+ * name is in the theme's accent: keys_mark puts KEY_MARK_ON and KEY_MARK_OFF in the
+ * brackets' places (in s itself: the same length), which the labels draw as nothing and
+ * colour the letters between (patches/lvgl/0009). The keys' names only (Play, Back, Menu,
+ * Prev, Next, Power): any other text in brackets stays as it is. How many it marked. */
+#define KEY_MARK_ON  '\x01'
+#define KEY_MARK_OFF '\x02'
+int keys_mark(char *s);
+/* tr(en) with its keys' names marked: the same text every time for the same en, kept
+ * for good (a few dozen hints). For the UI's own texts, never a song's or an album's
+ * name: one that reads "<Play>" keeps its brackets. Without the memory for the copy,
+ * or longer than a hint is: tr(en), brackets and all. */
+const char *tr_keys(const char *en);
 /* The translation of en with its %s filled in (lang_fill). */
 void tr_fill(char *out, size_t cap, const char *en, const char *a, const char *b);
 /* A text for tools/lang/strings.py's list, translated later (tables) */

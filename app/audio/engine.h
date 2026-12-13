@@ -78,7 +78,6 @@ void engine_play_gain(engine_t *e, const char *path, int64_t id, float gain);
  * playback thread, first in line for the CPU, takes the play up before the
  * pause comes, and the new track sounds for a moment). */
 void engine_play_at(engine_t *e, const char *path, int64_t id, float gain, uint32_t start_ms, int paused);
-void engine_queue_next_gain(engine_t *e, const char *path, int64_t id, float gain);
 /* Lines up what follows the current track, in order (replacing what was lined
  * up; n = 0: nothing), at most ENGINE_AHEAD: the engine goes on to each by
  * itself, gapless, however late the caller looks. `tag` (the caller's, not 0)

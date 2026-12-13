@@ -113,6 +113,8 @@ void popup_style(lv_obj_t *pop, lv_obj_t *lbl, const lv_font_t *font)
     lv_obj_set_style_border_width(pop, t->popup.border, 0);
     lv_obj_set_style_text_font(lbl, font, 0);
     lv_obj_set_style_text_color(lbl, C(popup_rgb(t->popup.has_color, t->popup.role_color, t->popup.color, t->text)), 0);
+    /* (a key's name in it: in the accent where that reads on the popup's ground) */
+    lv_label_set_mark_plain(lbl, !theme_key_reads(t, popup_rgb(t->popup.has_bg, t->popup.role_bg, t->popup.bg, t->surface)));
 }
 
 /* A toast's or the level bar's text: [popup] font (px, in the theme's font or its extra), else `own` */
@@ -177,7 +179,7 @@ void ui_dac_screen_set(lv_obj_t *scr, const char *format, const char *note, int 
     lv_obj_set_style_text_color(n, C(exact ? (t->dark ? 0xA8F0D1 : 0x1E7A55) : t->text_muted), 0);   /* mint */
     show(f, format[0] != '\0');
     show(n, note[0] != '\0');
-    lv_label_set_text(h, tr(hint));
+    lv_label_set_text(h, tr_keys(hint));
     lv_obj_align(h, LV_ALIGN_TOP_MID, 0, format[0] ? 186 : 112);
 }
 
@@ -185,9 +187,6 @@ void ui_dac_screen_set(lv_obj_t *scr, const char *format, const char *note, int 
  * with a bar. Back cancels until it installs (the music plays on: Play/Pause,
  * Prev and Next and the volume still work); when it's ready, Play installs. */
 static void update_overlay_close(void) { overlay_close(&S.upd_ov); }
-
-/* A translated text's "%s" filled in with a, then b: as text, never as a
- * printf format (a translation file could hold anything). */
 
 static void update_overlay(void)
 {
@@ -249,7 +248,7 @@ static void update_overlay(void)
     lv_label_set_text(S.upd_title, title);
     lv_label_set_text(S.upd_detail, detail);
     show(S.upd_detail, detail[0] != '\0');
-    lv_label_set_text(S.upd_hint, tr(hint));
+    lv_label_set_text(S.upd_hint, tr_keys(hint));
     /* on one line: at the lists' size where it fits, else the smaller one (a
      * wide font: Pixel Pastel); the column centred in the room above it */
     lv_obj_set_style_text_font(S.upd_hint, S.f->body, 0);
@@ -402,7 +401,7 @@ void ui_show_scan(void)
     S.scan_left = ui_scan_label(col, S.f->sub, t->text_muted, 0);
     S.scan_file = ui_scan_label(col, S.f->sub, t->text_muted, 0);
     lv_obj_t *hint = ui_scan_note(S.scan_ov, S.f->sub, t->text_muted);
-    lv_label_set_text(hint, tr("<Back> hides this"));   /* (and says the scan carries on) */
+    lv_label_set_text(hint, tr_keys("<Back> hides this"));   /* (and says the scan carries on) */
     ui_scan_fit(col, hint);
     lv_obj_move_background(S.scan_ov);             /* toasts and the volume bar stay over it */
     S.scan_was = -1;
@@ -428,32 +427,77 @@ int scan_overlay_key(ui_key_t k)
  * After an update, once: the release's points (ui_set_whats_new), each with
  * a dot in the theme's accent (drawn: the theme fonts share almost no
  * symbols), under a title. When they don't all fit, the wheel moves through
- * them a whole point at a time, and only points that fit entirely are drawn
- * (no line cut at an edge); Play or Back puts it away. Settings > About >
- * What's new shows it again. */
+ * them a line of text at a time, and they slide there as a list's rows do.
+ * At rest the window ends under the last line that fits whole (no line cut
+ * at an edge: one is cut only while it slides in or out). Play or Back puts
+ * it away. Settings > About > What's new shows it again. */
+
+/* The window's height with the line at stop `at` on top: down to the foot of
+ * the last line that fits whole (one line at least) */
+static int points_win_h(int at)
+{
+    int room = lv_obj_get_height(S.wn_body), h = S.wn_lh;
+    for (int j = at; j < S.wn_stops && S.wn_stop[j] + S.wn_lh - S.wn_stop[at] <= room; j++)
+        h = S.wn_stop[j] + S.wn_lh - S.wn_stop[at];
+    return h;
+}
+
+static void points_place(int y, int h)
+{
+    if (y != S.wn_y) lv_obj_set_y(S.wn_roll, -y);
+    if (h != S.wn_wh) lv_obj_set_height(S.wn_win, h);
+    S.wn_y = y;
+    S.wn_wh = h;
+}
+
+/* The points on their way to the wheel's stop; the window's foot goes with
+ * them, from where it was to where it rests there */
+static void anim_points(void *var, int32_t v)
+{
+    (void)var;
+    int to = S.wn_stop[S.wn_at], y = quantize(v, to), h = points_win_h(S.wn_at);
+    if (S.wn_from != to) h += (S.wn_hfrom - h) * (y - to) / (S.wn_from - to);
+    points_place(y, h);
+}
 
 static void whats_new_close(void)
 {
+    if (S.wn_roll) lv_anim_delete(S.wn_roll, anim_points);
     overlay_close(&S.wn_ov);
-    S.wn_body = S.wn_hint = NULL;
-    S.wn_n = 0;
+    S.wn_body = S.wn_win = S.wn_roll = S.wn_hint = NULL;
+    S.wn_n = S.wn_stops = 0;
 }
 
-/* The points from wn_first on that fit whole (at least one), and the hint:
- * "Turn for more" while some are left below, then how to put it away */
-static void whats_new_show(void)
+/* To the wheel's stop, sliding from wherever the points are now (or at once),
+ * and the hint: "Turn for more" while lines are left below, then how to put
+ * it away */
+static void whats_new_show(int slide)
 {
-    if (!S.wn_body || !S.wn_n) return;
-    int room = lv_obj_get_content_height(S.wn_body), gap = lv_obj_get_style_pad_row(S.wn_body, 0), used = 0;
-    S.wn_last = S.wn_first;
-    for (int i = 0; i < S.wn_n; i++) {
-        int on = i >= S.wn_first && (i == S.wn_first || used + gap + S.wn_h[i] <= room);
-        if (on) { used += (i > S.wn_first ? gap : 0) + S.wn_h[i]; S.wn_last = i; }
-        else if (i > S.wn_first) used = room + 1;    /* (none after one that doesn't fit) */
-        show(S.wn_row[i], on);
+    if (!S.wn_roll || !S.wn_stops) return;
+    int to = S.wn_stop[S.wn_at];
+    lv_anim_delete(S.wn_roll, anim_points);
+    if (slide && S.wn_y != to && !S.asleep) {
+        S.wn_from = S.wn_y;
+        S.wn_hfrom = S.wn_wh;
+        anim_run(S.wn_roll, anim_points, S.wn_y, to, DUR_SCROLL);
+    } else {
+        points_place(to, points_win_h(S.wn_at));
     }
     if (S.wn_hint)
-        lv_label_set_text(S.wn_hint, tr(S.wn_last < S.wn_n - 1 ? "Turn for more, <Play>: done" : "<Play> or <Back>: done"));
+        lv_label_set_text(S.wn_hint, tr_keys(S.wn_at < S.wn_max ? "Turn for more, <Play>: done" : "<Play> or <Back>: done"));
+}
+
+/* (tests) where the points are now, in pixels from their top (-1: the screen
+ * isn't up), and whether a line of text is cut by the window's edge now */
+int ui_test_points_y(void) { return S.wn_ov ? S.wn_y : -1; }
+
+int ui_test_points_cut(void)
+{
+    for (int j = 0; S.wn_ov && j < S.wn_stops; j++) {
+        int top = S.wn_stop[j] - S.wn_y, foot = top + S.wn_lh;
+        if ((top < 0 && foot > 0) || (top < S.wn_wh && foot > S.wn_wh)) return 1;
+    }
+    return 0;
 }
 
 /* The welcome, once after a fresh install's first scan (ui_show_welcome) and
@@ -465,11 +509,16 @@ static const char WELCOME[] =
     "<Menu> on a setting: what it does\n"
     "Screen off: <Play>, <Prev>, <Next> and volume still work";
 
-void whats_new_open(void) { points_open(0); }
+void whats_new_open(void) { points_open(POINTS_NEW); }
 
-void points_open(int welcome)
+/* The points screen: what's new in the version installed (About), the welcome
+ * (Tips), or what's new in the update on offer (Updates > What's new: the
+ * points of its notes, as the check read them) */
+void points_open(int which)
 {
-    const char *text = welcome ? WELCOME : S.wn_text;
+    int welcome = which == POINTS_WELCOME;
+    const char *text = welcome ? WELCOME : which == POINTS_UPDATE ? S.upd.notes : S.wn_text;
+    const char *ver = which == POINTS_UPDATE ? S.upd.latest : S.wn_ver;
     if (!text[0]) return;
     whats_new_close();
     const theme_t *t = T();
@@ -487,13 +536,16 @@ void points_open(int welcome)
     lv_label_set_long_mode(title, LV_LABEL_LONG_WRAP);
     char tt[96];
     if (welcome) snprintf(tt, sizeof tt, "%s", tr("Welcome to Fathom"));
-    else tr_fill(tt, sizeof tt, "What's new in %s", S.wn_ver, NULL);
+    else tr_fill(tt, sizeof tt, "What's new in %s", ver, NULL);
     lv_label_set_text(title, tt);
-    S.wn_body = box(col, 0, 0, LV_PCT(100), 10);
+    S.wn_body = box(col, 0, 0, LV_PCT(100), 10);  /* the room they have, */
     lv_obj_set_flex_grow(S.wn_body, 1);
-    lv_obj_set_flex_flow(S.wn_body, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(S.wn_body, 8, 0);
-    S.wn_n = S.wn_first = 0;
+    S.wn_win = box(S.wn_body, 0, 0, LV_PCT(100), LV_PCT(100));        /* the window on them (whole lines), */
+    S.wn_roll = box(S.wn_win, 0, 0, LV_PCT(100), LV_SIZE_CONTENT);    /* and all of them, moved under it */
+    lv_obj_set_flex_flow(S.wn_roll, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(S.wn_roll, 8, 0);
+    S.wn_n = S.wn_stops = S.wn_at = S.wn_max = 0;
+    lv_obj_t *rows[16], *texts[16];
     const lv_font_t *pf = S.f->body;              /* (the lists' 20 px: easy to read; the wheel scrolls the rest) */
     int lh = lv_font_get_line_height(pf), dot = 7;
     for (const char *p = text; *p;) {
@@ -502,9 +554,9 @@ void points_open(int welcome)
         char line[300];
         snprintf(line, sizeof line, "%.*s", (int)(n < sizeof line ? n : sizeof line - 1), p);
         p += n + (e != NULL);
-        if (!line[0] || S.wn_n == (int)(sizeof S.wn_row / sizeof S.wn_row[0])) continue;
-        lv_obj_t *row = box(S.wn_body, 0, 0, LV_PCT(100), LV_SIZE_CONTENT);
-        S.wn_row[S.wn_n++] = row;
+        if (!line[0] || S.wn_n == (int)(sizeof rows / sizeof rows[0])) continue;
+        lv_obj_t *row = box(S.wn_roll, 0, 0, LV_PCT(100), LV_SIZE_CONTENT);
+        rows[S.wn_n] = row;
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
         lv_obj_set_style_pad_column(row, 10, 0);
@@ -521,16 +573,31 @@ void points_open(int welcome)
         style_label(l, pf, t->text);
         lv_obj_set_flex_grow(l, 1);
         lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-        lv_label_set_text(l, tr(words));
+        lv_label_set_text(l, tr_keys(words));
+        texts[S.wn_n++] = l;
     }
     S.wn_hint = lv_label_create(col);
     style_label(S.wn_hint, S.f->meta, t->text_muted);
     lv_obj_set_width(S.wn_hint, LV_PCT(100));
     lv_obj_set_style_text_align(S.wn_hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_move_background(S.wn_ov);            /* (toasts and the volume bar stay over it) */
-    lv_obj_update_layout(S.wn_ov);               /* each point's height, all of them shown */
-    for (int i = 0; i < S.wn_n; i++) S.wn_h[i] = lv_obj_get_height(S.wn_row[i]);
-    whats_new_show();
+    lv_obj_update_layout(S.wn_ov);               /* where each point is, and how many lines it took */
+    /* the wheel's stops: the top of every line of text, and the last of them
+     * it needs (the first with all that follows it in the room) */
+    S.wn_lh = lh;
+    for (int i = 0; i < S.wn_n; i++) {
+        int pitch = lh + lv_obj_get_style_text_line_space(texts[i], 0);
+        int lines = (lv_obj_get_height(texts[i]) + pitch - lh) / pitch;
+        for (int j = 0; j < (lines > 0 ? lines : 1) && S.wn_stops < (int)(sizeof S.wn_stop / sizeof S.wn_stop[0]); j++)
+            S.wn_stop[S.wn_stops++] = (short)(lv_obj_get_y(rows[i]) + lv_obj_get_y(texts[i]) + j * pitch);
+    }
+    int room = lv_obj_get_height(S.wn_body), all = lv_obj_get_height(S.wn_roll);
+    S.wn_max = S.wn_stops ? S.wn_stops - 1 : 0;
+    for (int i = 0; i < S.wn_stops; i++)
+        if (all - S.wn_stop[i] <= room) { S.wn_max = i; break; }
+    S.wn_y = 0;
+    S.wn_wh = -1;
+    whats_new_show(0);
 }
 
 /* A key while it's up: 1 if it was its (the wheel scrolls; Play, Back, Menu
@@ -539,9 +606,10 @@ int whats_new_key(ui_key_t k)
 {
     switch (k) {
     case UI_KEY_UP: case UI_KEY_DOWN:
-        if (k == UI_KEY_DOWN && S.wn_last < S.wn_n - 1) S.wn_first++;
-        if (k == UI_KEY_UP && S.wn_first > 0) S.wn_first--;
-        whats_new_show();
+        if (k == UI_KEY_DOWN && S.wn_at < S.wn_max) S.wn_at++;
+        else if (k == UI_KEY_UP && S.wn_at > 0) S.wn_at--;
+        else return 1;                              /* (at an end: nothing to slide) */
+        whats_new_show(1);
         return 1;
     case UI_KEY_OK: case UI_KEY_BACK: case UI_KEY_BACK_LONG: case UI_KEY_MENU:
         whats_new_close();
@@ -553,7 +621,7 @@ int whats_new_key(ui_key_t k)
     }
 }
 
-void ui_show_welcome(void) { points_open(1); }
+void ui_show_welcome(void) { points_open(POINTS_WELCOME); }
 
 void ui_set_whats_new(const char *version, const char *text, int show)
 {
@@ -592,6 +660,7 @@ void update_ok(int sel)
     update_look();
     int st = S.upd.state;
     if (st == UI_UPD_AVAILABLE && sel == 0) S.hooks.update_do(UI_UPD_START);
+    else if (st == UI_UPD_AVAILABLE && sel == 1 && S.upd.notes[0]) { points_open(POINTS_UPDATE); return; }
     else if (st == UI_UPD_FAILED && sel == 0) failure_toast(S.upd.need_mb, S.upd.message);   /* (whole, if the row cuts it) */
     else if (st == UI_UPD_IDLE || st == UI_UPD_LATEST || st == UI_UPD_FAILED) {
         /* (an update already on the card: Try again fetches nothing, so Wi-Fi isn't asked for) */
@@ -633,7 +702,7 @@ static void uninstall_overlay(void)
     static const char *const where = "Get the firmware (.upt) from the maker's website, your version or newer, and put it at the top of the card (not in Music).";
     lv_label_set_text(body, tr(pending ? ready : where));
     lv_obj_t *hint = text_block(S.uni_ov, S.f->meta, t->text_muted, UI_W - 32);
-    lv_label_set_text(hint, tr(pending ? "<Play> restarts, <Back> cancels" : "<Play> looks again"));
+    lv_label_set_text(hint, tr_keys(pending ? "<Play> restarts, <Back> cancels" : "<Play> looks again"));
     lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -12);
     /* the text centred in the room above the hint (two lines of it in a wide font) */
     lv_obj_update_layout(hint);
@@ -890,7 +959,7 @@ static void toast_lay(const char *text, const lv_font_t *font)
 
 void toast_show(const char *text, int ms, const lv_font_t *font)
 {
-    text = tr(text);
+    text = tr_keys(text);                 /* (a help's or a toast's keys: "Press Play twice") */
     if (!S.toast) {
         S.toast = box(lv_layer_top(), 0, 0, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         S.toast_lbl = lv_label_create(S.toast);

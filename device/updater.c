@@ -135,6 +135,7 @@ static void *check_thread(void *arg)
             U.rel = r;
             U.st.size = r.size;
             snprintf(U.st.latest, sizeof U.st.latest, "%s", r.tag);
+            snprintf(U.st.notes, sizeof U.st.notes, "%s", r.notes);
             U.st.state = UI_UPD_AVAILABLE;
         }
         U.running = 0;
@@ -151,6 +152,7 @@ static void *check_thread(void *arg)
     else {
         U.rel = r;
         U.st.size = r.size;
+        snprintf(U.st.notes, sizeof U.st.notes, "%s", r.notes);
         U.st.state = UI_UPD_AVAILABLE;
     }
     U.running = 0;

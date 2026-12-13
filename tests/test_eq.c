@@ -10,7 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "test_util.h"
 
@@ -212,6 +214,96 @@ int main(void)
     }
     CHECKF(!wrapped, "%d samples wrapped round", wrapped);
     eq_destroy(eh);
+
+    /* the profiles on the card: one saved reads back as it was (to the
+     * decimals a file holds), over the one before it, nothing left beside it;
+     * the names without ".txt" and AutoEQ's ending, sorted; a profile's file */
+    {
+        char data[PATH_MAX], dir[PATH_MAX + 8], path[700], file[PATH_MAX + 80];
+        char names[8][64];
+        t_mkdtemp(data, sizeof data, "fathom-eq");
+        CHECK(eq_store_names(data, names, 8) == 0);            /* (no folder yet) */
+        snprintf(dir, sizeof dir, "%s/eq", data);
+        CHECK(mkdir(dir, 0755) == 0);
+        eq_profile_t w = {.preamp_db = -4.5, .n = 3, .band = {{EQ_LOW_SHELF, 105, 6.0, 0.7},
+                                                              {EQ_PEAK, 2400, -3.1, 1.41},
+                                                              {EQ_HIGH_SHELF, 10000, -2.0, 0.7}}}, r;
+        eq_store_path(data, "Mine", path, sizeof path);
+        snprintf(file, sizeof file, "%s/eq/Mine.txt", data);
+        CHECK(!strcmp(path, file));
+        CHECK(eq_save(path, &w) == 0);
+        memset(&r, 0, sizeof r);
+        CHECK(eq_load(path, &r, err, sizeof err) == 0);
+        CHECK(r.n == 3 && fabs(r.preamp_db - w.preamp_db) < 1e-9);
+        for (int i = 0; i < 3 && i < r.n; i++)
+            CHECK(r.band[i].type == w.band[i].type && fabs(r.band[i].fc - w.band[i].fc) < 1e-9 &&
+                  fabs(r.band[i].gain_db - w.band[i].gain_db) < 1e-9 && fabs(r.band[i].q - w.band[i].q) < 1e-9);
+        w.n = 1;                                               /* saved again: the new one, whole */
+        w.preamp_db = 0;
+        CHECK(eq_save(path, &w) == 0);
+        CHECK(eq_load(path, &r, err, sizeof err) == 0 && r.n == 1 && r.preamp_db == 0);
+        snprintf(file, sizeof file, "%s/eq/Mine.txt.new", data);
+        CHECK(access(file, F_OK) != 0);
+        snprintf(file, sizeof file, "%s/eq/no such folder/x.txt", data);
+        CHECK(eq_save(file, &w) == -1);
+        /* AutoEQ's own file beside it, and what isn't a profile */
+        snprintf(file, sizeof file, "%s/eq/Buds ParametricEQ.txt", data);
+        CHECK(eq_save(file, &w) == 0);
+        snprintf(file, sizeof file, "%s/eq/notes.md", data);
+        FILE *f = fopen(file, "w");
+        if (f) fclose(f);
+        snprintf(file, sizeof file, "%s/eq/.hidden.txt", data);
+        f = fopen(file, "w");
+        if (f) fclose(f);
+        CHECK(eq_store_names(data, names, 8) == 2 && !strcmp(names[0], "Buds") && !strcmp(names[1], "Mine"));
+        eq_store_path(data, "Buds", path, sizeof path);
+        snprintf(file, sizeof file, "%s/eq/Buds ParametricEQ.txt", data);
+        CHECK(!strcmp(path, file));
+        CHECK(eq_store_names(data, names, 1) == 1);            /* (no more than asked for) */
+        /* a file's name longer than a name holds (63 bytes): listed cut, between two
+         * characters, and that name still finds its file: loaded, saved, and its
+         * file the one a removal would take. (It was cut through a character, and
+         * the cut name's file, "CUT.txt", isn't there: the profile couldn't be loaded.) */
+        {
+            char longa[128], longb[128], cuta[64], cutb[64];
+            memset(longa, 'A', 80);                            /* 80 letters, AutoEQ's ending */
+            longa[80] = '\0';
+            memset(longb, 'Z', 62);                            /* 62 letters, then a two-byte one over the 63rd */
+            snprintf(longb + 62, sizeof longb - 62, "\xC3\xA9 and more of it yet");
+            snprintf(file, sizeof file, "%s/eq/%s ParametricEQ.txt", data, longa);
+            CHECK(eq_save(file, &w) == 0);
+            w.preamp_db = -2.5;
+            snprintf(file, sizeof file, "%s/eq/%s.txt", data, longb);
+            CHECK(eq_save(file, &w) == 0);
+            snprintf(cuta, sizeof cuta, "%.63s", longa);
+            snprintf(cutb, sizeof cutb, "%.62s", longb);
+            CHECK(eq_store_names(data, names, 8) == 4 && !strcmp(names[0], cuta) && !strcmp(names[1], "Buds") &&
+                  !strcmp(names[2], "Mine") && !strcmp(names[3], cutb));
+            eq_store_path(data, cuta, path, sizeof path);
+            snprintf(file, sizeof file, "%s/eq/%s ParametricEQ.txt", data, longa);
+            CHECK(!strcmp(path, file));
+            CHECK(eq_load(path, &r, err, sizeof err) == 0 && r.preamp_db == 0);
+            eq_store_path(data, cutb, path, sizeof path);
+            snprintf(file, sizeof file, "%s/eq/%s.txt", data, longb);
+            CHECK(!strcmp(path, file));
+            CHECK(eq_load(path, &r, err, sizeof err) == 0 && fabs(r.preamp_db + 2.5) < 1e-9);
+            w.preamp_db = -1.0;                                /* saved under the cut name: into its own file */
+            CHECK(eq_save(path, &w) == 0 && eq_store_names(data, names, 8) == 4);
+            CHECK(eq_load(file, &r, err, sizeof err) == 0 && fabs(r.preamp_db + 1.0) < 1e-9);
+            /* a file that is the cut name itself comes first; a long name no file is
+             * cut to is a new profile's, "NAME.txt" */
+            snprintf(file, sizeof file, "%s/eq/%s.txt", data, cuta);
+            CHECK(eq_save(file, &w) == 0);
+            eq_store_path(data, cuta, path, sizeof path);
+            CHECK(!strcmp(path, file));
+            memset(longa, 'Q', 63);
+            longa[63] = '\0';
+            eq_store_path(data, longa, path, sizeof path);
+            snprintf(file, sizeof file, "%s/eq/%s.txt", data, longa);
+            CHECK(!strcmp(path, file));
+        }
+        t_rm_rf(data);
+    }
 
     return t_result();
 }

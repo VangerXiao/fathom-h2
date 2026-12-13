@@ -64,6 +64,28 @@ int rd_on_air(const radio_station_t *st)
     return cur && !strcmp(cur->url, st->url);
 }
 
+int radio_logo_read(const radio_station_t *st, uint16_t *px)
+{
+    char id[13] = "";
+    if (st) ricon_station_id(st, id);          /* (its own logo, or its site's icon) */
+    return id[0] && ricon_read(id, LIB_ART_LARGE, px);
+}
+
+/* Radio opened, the station playing selected, else your first (Home's item; Favourites' "Radio stations").
+ * 0 if no level was free. Each caller as it always was with none free: Favourites' (level_checked 1) does
+ * nothing more; Home's (0) selects the row all the same, in the level on top (Home is the only level open
+ * when its item is chosen, so one is free). */
+int radio_open(int level_checked)
+{
+    radio_read();
+    int ok = push_ui(L_RADIO, "Radio", 0);
+    if (!ok && level_checked) return 0;
+    S.stack[S.depth - 1].sel = S.radio_n > 0 ? 1 : 0;
+    for (int i = 0; i < S.radio_n; i++)
+        if (rd_on_air(&S.radio[i])) { S.stack[S.depth - 1].sel = i + 1; break; }
+    return ok;
+}
+
 /* What Random station plays from (settings key radio.random: "tag:jazz:Jazz",
  * "country:GB:United Kingdom", or "" for any station): 1 and its name (and
  * *q, may be NULL) for a genre or a country, 0 for any. */

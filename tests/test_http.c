@@ -4,8 +4,11 @@
  * covers' each download in their own thread. Needs FFmpeg: the files come
  * from a small HTTP server of the test's own on 127.0.0.1 (FFmpeg's file:
  * ends a read with EIO under the read timeout http.c sets). */
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include "core/clock.h"
 #include "net/http.h"
@@ -91,6 +94,36 @@ static void test_tries(void)
            HTTP_ERR_TOO_BIG != -1 && HTTP_ERR_TOO_BIG != -2 && HTTP_ERR_TOO_BIG != -3, "too big: its own code");
     CHECKF(HTTP_ERR_FULL < 0 && HTTP_ERR_WRITE < 0 && HTTP_ERR_FULL != -1 && HTTP_ERR_WRITE != -1 &&
            HTTP_ERR_FULL != -3 && HTTP_ERR_WRITE != -3 && HTTP_ERR_FULL != HTTP_ERR_WRITE, "their own codes");
+
+    /* What the log says of a try that failed: the host, never the address's path or its
+     * query (a lyrics search's holds artist and title; "trying again" printed it whole) */
+    {
+        char said[] = "/tmp/fathom-http-said-XXXXXX", text[2000] = "";
+        int fd = mkstemp(said);
+        fflush(stderr);
+        int keep = dup(2);
+        CHECK(keep >= 0 && fd >= 0 && dup2(fd, 2) == 2);
+        close(fd);
+        t_set(1, 5, 0);
+        http_get_retry("https://Lyrics.Example.org:8443/api/get?artist_name=Some+Band&track_name=A+Song", buf, sizeof buf, &t_abort);
+        t_set(1, 5, 0);
+        http_download_retry("https://user:secret@files.example.net/packs/japanese.pack?key=abc", "p", NULL, NULL, &t_abort);
+        t_set(1, 5, 0);
+        http_get_retry("https:///nowhere?q=Hidden+Words", buf, sizeof buf, &t_abort);   /* (no host in it) */
+        http_log_failed("https://radio.example.com/stream?token=xyz", "timed out");
+        fflush(stderr);
+        dup2(keep, 2);
+        close(keep);
+        FILE *f = fopen(said, "r");
+        if (f) { text[fread(text, 1, sizeof text - 1, f)] = '\0'; fclose(f); }
+        unlink(said);
+        CHECKF(strstr(text, "http: lyrics.example.org: trying again\n") && strstr(text, "http: files.example.net: trying again\n") &&
+               strstr(text, "http: ?: trying again\n") && strstr(text, "http: radio.example.com: request failed (timed out)\n"),
+               "the log said: %s", text);
+        CHECKF(!strstr(text, "Some") && !strstr(text, "Song") && !strstr(text, "secret") && !strstr(text, "key=") &&
+               !strstr(text, "token") && !strstr(text, "/api") && !strstr(text, "8443") && !strstr(text, "Hidden") &&
+               !strstr(text, "nowhere"), "the log said: %s", text);
+    }
     http_test_tries(NULL, NULL, 2000, 5000);
 
     /* what a body read comes to (http_get): an answer cut short isn't a whole one */

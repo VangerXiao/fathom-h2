@@ -36,6 +36,10 @@ void podsync_set_fetch(http_get_fn fn);
 void podsync_set_download(http_download_fn fn);
 /* The waits before a second and a third try (2 s and 5 s; the tests': 0). */
 void podsync_set_retry_waits(int first_ms, int second_ms);
+/* (tests, from a fetch or a download that stands in: the niceness the worker
+ * has set itself for the job under way: 19 for a download or an automatic
+ * round, else what it started with) */
+int podsync_test_nice(void);
 
 /* Start the worker for the podcasts in dir (fathom/podcasts). 0, -1. */
 int  podsync_start(const char *dir);

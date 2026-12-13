@@ -70,8 +70,7 @@ static void pane_make(const layout_t *l)
     if (!P.box) {
         P.box = box(S.list, 0, 0, 1, 1);            /* (made after the rows: over them) */
         P.frame = box(P.box, 0, 0, 1, 1);
-        P.img = lv_image_create(P.box);
-        lv_obj_remove_flag(P.img, LV_OBJ_FLAG_CLICKABLE);
+        P.img = picture(P.box);
         P.icon = label(P.box);
         P.name = label(P.box);
         lv_obj_set_style_text_align(P.name, LV_TEXT_ALIGN_CENTER, 0);
@@ -116,20 +115,9 @@ static int pane_cover(void)
     int ok = 0;
     if (!big) return 0;
     if (S.now.podcast) {
-        const player_episode_t *e = S.player ? player_episode(S.player, NULL, NULL) : NULL;
-        char p[800];
-        FILE *f = NULL;
-        if (e && pod_dir()[0]) {
-            pod_cover_path(pod_dir(), e->id, p, sizeof p);
-            f = fopen(p, "rbe");
-        }
-        ok = f && fread(big, 1, big_n, f) == big_n;
-        if (f) fclose(f);
+        ok = pod_cover_read(big, big_n);
     } else if (S.now.radio) {
-        const radio_station_t *st = S.player ? player_radio_station(S.player) : NULL;
-        char id[13] = "";
-        if (st) ricon_station_id(st, id);
-        ok = id[0] && ricon_read(id, LIB_ART_LARGE, big);
+        ok = radio_logo_read(S.player ? player_radio_station(S.player) : NULL, big);
     } else {
         ok = S.lib && library_art(S.lib, S.now.track.album_id, LIB_ART_LARGE, big) == 0;
     }
@@ -141,6 +129,7 @@ static int pane_cover(void)
         if (ok) {
             if (n == LIB_ART_LARGE) memcpy(P.px, big, big_n);
             else lay_scale_565(big, LIB_ART_LARGE, P.px, n);
+            cover_ink(P.px, n, n, 1);
             if (P.round) cover_corners((uint8_t *)P.px + (size_t)n * n * 2, n, pane_radius(P.look, n, n));
             image_dsc(&P.dsc, P.round ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565, n, n, P.px, bytes);
             lv_image_cache_drop(&P.dsc);           /* (the same descriptor, new pixels) */
@@ -180,7 +169,7 @@ static void pane_icon(const layout_t *l, int hid)
         lv_obj_set_pos(P.img, cx - side / 2, cy - side / 2);
     } else if (S.f->icon) {
         char g[5];
-        utf8_of(hid == H_UPDATE ? UPDATE_ICON : HOME_ICON[hid], g);
+        utf8_of(home_icon_cp(hid), g);
         set_text(P.icon, g);
         lv_obj_update_layout(P.icon);
         int iw = lv_obj_get_width(P.icon), ih = lv_obj_get_height(P.icon);

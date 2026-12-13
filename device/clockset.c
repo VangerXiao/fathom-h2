@@ -181,3 +181,43 @@ void clock_poll(void)
     g_wall_seen = 1;
     https_clock_poll();
 }
+
+/* ---- the clock's floor between stops (DATA/clock-last) ----
+ * The H2's clock doesn't run while it's off, and a start puts it back to the
+ * last time known (clockset.c: settings.ini's clock.last, set at every stop
+ * and whenever the clock is set). Kept every 5 minutes as well, so a power
+ * cut doesn't set it back further than that. That was settings.ini written
+ * whole each time (a new file, the FAT, the folder's entry), at rest and all
+ * night on a charger: 288 times a day. Now the 5-minute mark goes to a file
+ * of its own, written over itself in place (one sector, nothing allocated),
+ * and the start takes the later of the two. A clock set back (by hand) is
+ * followed within 10 s, and at every stop. */
+static char g_clock_mark[600];
+
+void clock_mark(int sync)
+{
+    if (!g_clock_mark[0]) return;
+    char t[24];
+    snprintf(t, sizeof t, "%lld", (long long)time(NULL));
+    file_put_small(g_clock_mark, t, sync);
+}
+
+static void clock_mark_restore(void)
+{
+    long long t = 0;
+    FILE *f = g_clock_mark[0] ? fopen(g_clock_mark, "re") : NULL;
+    if (f && fscanf(f, "%lld", &t) != 1) t = 0;
+    if (f) fclose(f);
+    if (t > 0 && t < DT_END && time(NULL) < (time_t)t) {   /* (past 2038 too; not a damaged one) */
+        struct timeval tv = {(time_t)t + 1, 0};
+        if (settimeofday(&tv, NULL)) perror("settimeofday");
+    }
+}
+
+/* At a start, after clock_restore: the mark's file (in DATA), and the clock
+ * put forward to it if it is the later of the two. */
+void clock_mark_init(const char *data)
+{
+    snprintf(g_clock_mark, sizeof g_clock_mark, "%s/clock-last", data);
+    clock_mark_restore();
+}

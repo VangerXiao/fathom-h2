@@ -1,0 +1,35 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Undertow's albums: a list, four rows a screen, each album's cover at 42 px
+; beside its name; the album that plays is in the blue.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+
+[list]
+rows = 4
+gap = 2
+margin = 8
+bottom = 24
+font = body
+value_font = meta
+color = text
+value_color = text_muted
+mark_color = signal
+color.current = signal
+selected_color = select_fg
+cover = 42
+
+[selection]
+style = pill
+bg = select_bg
+radius = 8
+
+[scrollbar]
+color = text_muted
+opacity = 60
+w = 3
+right = 2
+radius = 2

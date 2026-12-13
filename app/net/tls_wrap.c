@@ -31,6 +31,7 @@
  * drive's own certificate, tlscert.c) go straight through.
  */
 #include "net/tls_wrap.h"
+#include "core/clock.h"
 #include "core/thread.h"
 
 #include <pthread.h>
@@ -64,16 +65,11 @@ static chain_t *chains;          /* every chain held; cur is the bundle as it is
 static chain_t *cur;
 static unsigned n_parses;
 static unsigned grace_ms = 30000;
-static struct timespec deadline; /* cur, unused, is freed then */
+static int64_t deadline;         /* cur, unused, is freed then (clock_ms) */
 static int reaping;              /* a thread is waiting for the deadline */
 static int warming;              /* tls_wrap_warm()'s thread is on its way */
 static int warm_parsing;         /* ... and parsing now */
 static pthread_cond_t warm_cv = PTHREAD_COND_INITIALIZER;   /* (it's done) */
-
-static long ms_to(const struct timespec *a, const struct timespec *b)
-{
-    return (b->tv_sec - a->tv_sec) * 1000L + (b->tv_nsec - a->tv_nsec) / 1000000L;
-}
 
 static int same_file(const chain_t *c, const struct stat *st)
 {
@@ -106,9 +102,7 @@ static void *reap(void *arg)
     (void)arg;
     pthread_mutex_lock(&mu);
     while (cur && !cur->refs) {
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        long left = ms_to(&now, &deadline);
+        long left = (long)(deadline - clock_ms());
         if (left <= 0) { drop(cur); break; }
         pthread_mutex_unlock(&mu);       /* (a new deadline, set meanwhile, is seen on waking) */
         struct timespec t = {left / 1000, (left % 1000) * 1000000L};
@@ -123,10 +117,7 @@ static void *reap(void *arg)
 /* cur has just lost its last user. (under mu) */
 static void idle(void)
 {
-    clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += grace_ms / 1000;
-    deadline.tv_nsec += (long)(grace_ms % 1000) * 1000000L;
-    if (deadline.tv_nsec >= 1000000000L) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000L; }
+    deadline = clock_ms() + grace_ms;
     if (reaping) return;
     reaping = thread_detached(reap, NULL, 64 * 1024) == 0;
     if (!reaping) drop(cur);             /* no thread to wait: don't keep it */
@@ -156,8 +147,7 @@ int __wrap_mbedtls_x509_crt_parse_file(mbedtls_x509_crt *chain, const char *path
     if (!cur) {
         chain_t *c = calloc(1, sizeof *c);
         if (!c) { pthread_mutex_unlock(&mu); return MBEDTLS_ERR_X509_ALLOC_FAILED; }
-        struct timespec t0, t1;
-        clock_gettime(CLOCK_MONOTONIC, &t0);
+        int64_t t0 = clock_ms(), t1;
         mbedtls_x509_crt_init(&c->crt);
         int r = __real_mbedtls_x509_crt_parse_file(&c->crt, path);
         n_parses++;
@@ -167,7 +157,7 @@ int __wrap_mbedtls_x509_crt_parse_file(mbedtls_x509_crt *chain, const char *path
             pthread_mutex_unlock(&mu);
             return r;
         }
-        clock_gettime(CLOCK_MONOTONIC, &t1);
+        t1 = clock_ms();
         c->dev = st.st_dev;              /* (as before the parse: a change during it is seen next time) */
         c->ino = st.st_ino;
         c->size = st.st_size;
@@ -176,7 +166,7 @@ int __wrap_mbedtls_x509_crt_parse_file(mbedtls_x509_crt *chain, const char *path
         chains = cur = c;
         int n = 0;
         for (const mbedtls_x509_crt *x = &c->crt; x; x = x->next) n++;
-        fprintf(stderr, "tls: %d certificates parsed in %ld ms\n", n, ms_to(&t0, &t1));
+        fprintf(stderr, "tls: %d certificates parsed in %ld ms\n", n, (long)(t1 - t0));
     }
     cur->refs++;
     *chain = cur->crt;                   /* the first node; the rest through its ->next */
@@ -249,8 +239,7 @@ static void *warm(void *arg)
     const char *bundle = ff_ca_file();
     struct stat st;
     chain_t *c = NULL;
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int64_t t0 = clock_ms(), t1;
     if (bundle && stat(bundle, &st) == 0 && (c = calloc(1, sizeof *c))) {
         mbedtls_x509_crt_init(&c->crt);
         if (__real_mbedtls_x509_crt_parse_file(&c->crt, bundle)) {
@@ -264,7 +253,7 @@ static void *warm(void *arg)
             c->mtime = st.st_mtim;
         }
     }
-    clock_gettime(CLOCK_MONOTONIC, &t1);
+    t1 = clock_ms();
     pthread_mutex_lock(&mu);
     if (c) n_parses++;
     if (c && !cur) {
@@ -274,7 +263,7 @@ static void *warm(void *arg)
         int n = 0;
         for (const mbedtls_x509_crt *x = &cur->crt; x; x = x->next) n++;
         idle();                          /* unused: kept for the grace period (or, with no thread to wait, freed: cur is NULL then) */
-        fprintf(stderr, "tls: %d certificates parsed ahead in %ld ms\n", n, ms_to(&t0, &t1));
+        fprintf(stderr, "tls: %d certificates parsed ahead in %ld ms\n", n, (long)(t1 - t0));
     }
     warming = warm_parsing = 0;
     pthread_cond_broadcast(&warm_cv);

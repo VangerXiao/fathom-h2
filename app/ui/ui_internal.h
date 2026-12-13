@@ -96,7 +96,7 @@
  * follows; on Home they go before Settings.) */
 enum { H_NOWPLAYING, H_SHUFFLE, H_SEARCH, H_ALBUMS, H_ARTISTS, H_ALBUM_ARTISTS, H_SONGS, H_PLAYLISTS,
        H_FAVOURITES, H_RECENT_ADDED, H_HISTORY, H_RADIO, H_SETTINGS, H_GENRES, H_COMPOSERS, H_YEARS, H_FOLDERS,
-       H_PODCASTS, H_SHUFFLE_ALBUMS, H_N };
+       H_PODCASTS, H_SHUFFLE_ALBUMS, H_QUEUE, H_N };
 /* Home's "Update available!": first on Home while a newer Fathom is on offer
  * (update.found, from the update check) and not ignored (update.ignored); not
  * an item Settings > Interface > Home screen items shows, hides or moves. Its icon: circle-arrow-up
@@ -110,6 +110,7 @@ enum { H_NOWPLAYING, H_SHUFFLE, H_SEARCH, H_ALBUMS, H_ARTISTS, H_ALBUM_ARTISTS, 
 #define H_PACKS (H_N + 2)
 #define PODCAST_ICON 0xe000   /* drawn into the icon font: tools/fonts/add_podcast_icon.py */
 #define SHUFFLE_ALBUMS_ICON 0xe001   /* (and Shuffle all albums': tools/fonts/add_shuffle_albums_icon.py) */
+#define QUEUE_ICON 0xe003            /* (and Queue's: tools/fonts/add_queue_icon.py; e002 is MOVE_ICON) */
 /* Playlists: a smart playlist's icon, sparkles (Tabler, copied into the icon
  * font), and Pixel Pastel's own after the update's; yours have Home's playlist */
 #define SMART_ICON 0xf6d7
@@ -179,6 +180,8 @@ typedef struct {
     int num[LSRC_N], max[LSRC_N];       /* what a progress bar shows, of how much */
     int marker;                         /* the seek marker's place, of max[LSRC_POSITION] (-1: none) */
     int icons_w;                        /* how wide the status icons that are on are together, drawn from their row's right end */
+    const uint8_t *wave;                /* the song's waveform, WAVE_BINS levels (audio/wave.h), for a bar with style = wave (NULL: not known) */
+    unsigned wave_seq;                  /* ...which changes when they do */
 } lay_values_t;
 /* The cover's parts: the screen's code puts the picture or an icon there */
 typedef struct {
@@ -207,6 +210,7 @@ typedef struct {
     uint8_t opa;                /* 0..100 as drawn */
     int dx, dy;                 /* moved by its states ("x.playing"), px, as drawn */
     uint8_t segments;           /* drawn as segments */
+    uint8_t wave;               /* ...or as the song's waveform (style = wave): obj draws itself, with no fill */
     lv_obj_t *strip;            /* an image of frames: the strip, moved in obj (its window, a frame wide) */
     int frame_w, frame_h, frame;   /* ...a frame's size, and the one showing */
     int step;                   /* ...with steps: the row showing (the value's) */
@@ -269,6 +273,11 @@ void lay_update(lay_view_t *v, const lay_values_t *val);
 void lay_marquee(lay_view_t *v, int on);        /* its scrolling texts scroll, or rest */
 /* Square RGB565 pixels, sn a side, made dn a side: averaged when smaller, smoothed when larger */
 void lay_scale_565(const uint16_t *src, int sn, uint16_t *dst, int dn);
+/* A theme's [covers] style = dither: px (w x h, RGB565) in the theme's two colours, in dots, where it is;
+ * nothing with any other theme. own_range 1: a cover, from its own darkest to its own lightest; 0: a
+ * picture of the screen's with the theme's ground in it. cover_inked: 1 with such a theme. */
+void cover_ink(uint16_t *px, int w, int h, int own_range);
+int cover_inked(void);
 const lay_cover_t *lay_cover(const lay_view_t *v);   /* (there even when the layout has no cover: unseen) */
 /* A text size of a layout: one of the theme's (LFONT_*), or px of its font */
 const lv_font_t *lay_font(int role, int px, int face);
@@ -283,7 +292,6 @@ int lay_slice(lay_sliced_t *out, const lv_image_dsc_t *src, int w, int h, int k)
 const lv_image_dsc_t *lay_picture(const layout_t *l, uint16_t at);
 /* The label of the first text that says exactly this ("{screen}": the header's title), or NULL */
 lv_obj_t *lay_text(const lay_view_t *v, const char *tmpl);
-int  lay_has_cover(const lay_view_t *v);
 /* ui.c, for it: where a font's capitals start below the top of its line and how
  * tall they are; a label's pauses at each end when it scrolls */
 void cap_metrics(const lv_font_t *f, int *cap_top, int *cap_h);
@@ -391,6 +399,7 @@ struct ui_state {
     int editing;            /* a value row is being changed with the wheel */
 
     int moving;             /* Queue: the selected track moves with the wheel */
+    int q_seen;             /* Queue: the row of the song playing when it was last drawn (-1: none) */
     int64_t move_track;     /* ...which one (its row changes when the song does) */
     int home_order[H_N];    /* every Home item, in the order set in Settings > Interface > Home screen items */
     int home_hidden[H_N];   /* by item */
@@ -410,7 +419,13 @@ struct ui_state {
     ui_uninstall_t uni;     /* its state, as the device last gave it */
     lv_obj_t *uni_ov;       /* the screen while it waits for the H2 to be switched off */
     char output[80];
-    int pure, bitperfect;   /* Pure mode for this output; ...and nothing changes the samples */
+    int pure, bitperfect;   /* Pure mode for this output; nothing changes the samples (in Pure mode or not) */
+    /* the playing song's waveform, as the player's worker last gave it (player_waver): its levels
+     * if has_wave, and the worker's count when they were asked for */
+    uint8_t wave[WAVE_BINS];
+    int has_wave;
+    unsigned wave_seq;
+    int wave_use_stale;                /* a layout was (re)made: the worker is told again whether waveforms show */
     uint32_t seek_last; int seek_streak;
 
     /* the context menu's subject and actions */
@@ -637,9 +652,11 @@ struct ui_state {
     lv_timer_t *scan_timer;
     int scan_was;           /* the step shown (-1: none yet) */
     uint32_t scan_t0, scan_left_at;
-    lv_obj_t *wn_ov, *wn_body, *wn_hint;   /* What's new: the panel, its points, the hint */
-    lv_obj_t *wn_row[16];     /* ...each point (the wheel moves through them a whole point at a time) */
-    int wn_h[16], wn_n, wn_first, wn_last;
+    lv_obj_t *wn_ov, *wn_body, *wn_hint;   /* What's new: the panel, the room its points have, the hint */
+    lv_obj_t *wn_win, *wn_roll;            /* ...the window on the points (whole lines at rest), all of them moved under it */
+    short wn_stop[96];        /* ...where each line of text starts in them: the wheel's stops, a line at a time */
+    int wn_n, wn_stops, wn_at, wn_max;     /* ...how many points, stops; the stop it is at or going to, the last one needed */
+    int wn_lh, wn_y, wn_wh, wn_from, wn_hfrom;   /* ...a line's height; as drawn: how far down, the window's height; a slide's start */
     char wn_ver[24], wn_text[1024];
     /* Settings > Power > Battery: the history as of bat_at (ms), its graph
      * (over the list, which moves down below it: list_y0), the span shown */
@@ -771,6 +788,14 @@ static inline lv_obj_t *label(lv_obj_t *parent)
     return l;
 }
 
+/* ...and a picture's place (its source set by whoever makes it), as they are: not for touching */
+static inline lv_obj_t *picture(lv_obj_t *parent)
+{
+    lv_obj_t *o = lv_image_create(parent);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+
 /* fill() and show() change an object only when it differs: LVGL redraws an
  * object on every style or flag call, even one that changes nothing, and the
  * screens are rendered again every second (a whole screen redrawn and sent
@@ -816,6 +841,9 @@ static inline void image_dsc(lv_image_dsc_t *d, lv_color_format_t cf, int w, int
     d->data_size = size;
     d->data = px;
 }
+
+/* (core/lang.h's marks for a key's name are the ones the labels colour: patches/lvgl/0009) */
+_Static_assert(KEY_MARK_ON == LV_TEXT_MARK_ON && KEY_MARK_OFF == LV_TEXT_MARK_OFF, "the key marks are LVGL's");
 
 static inline void style_label(lv_obj_t *l, const lv_font_t *font, uint32_t color)
 {
@@ -906,6 +934,14 @@ static inline int quantize(int v, int target)
     return target + (v - target) / MOTION_STEP * MOTION_STEP;
 }
 
+/* A row's or a tile's states for its layout's colours, boxes and pictures: every screen's (common, states_now)
+ * and its own */
+static inline layout_flags_t item_flags(layout_flags_t common, int sel, int playing, int odd, int opens)
+{
+    return common | (sel ? LAYOUT_BIT(LF_selected) : 0) | (playing ? LAYOUT_BIT(LF_current) : 0) |
+           (odd ? LAYOUT_BIT(LF_odd) : 0) | (opens ? LAYOUT_BIT(LF_opens_more) : 0);
+}
+
 /* ---------- ui_graphs.c: Battery's page and the EQ editor's curve ---------- */
 
 #define BAT_GRAPH_H 90          /* the graph above the rows (three fit below it) */
@@ -921,7 +957,7 @@ void lyrics_close(void);
 int  lyrics_key(ui_key_t k);       /* a key while it shows: 1 if it was its */
 void lyrics_awake(int on);         /* the screen on or off */
 /* {lyric}, {lyric_next}: followed while a layout in use names them (on), else not (their lyrics freed);
- * the line being sung (next: the one after it), "" for none; np_lyric_moved (ui.c) when it changes */
+ * the line being sung (next: the one after it), "" for none; np_lyric_moved (ui_np.c) when it changes */
 void lyric_line_want(int on);
 const char *lyric_line(int next);
 void np_lyric_moved(void);
@@ -936,7 +972,6 @@ void bat_day(char *b, size_t n, int64_t t);
 void battery_row(list_kind_t k, int i, char *main, size_t mn, char *meta, size_t tn);
 void battery_labels(void);
 int battery_place(list_kind_t k);
-void eqg_update(void);
 void eqg_render(void);
 int eq_place(list_kind_t k);
 
@@ -990,8 +1025,6 @@ extern int g_wheel_step;
 extern uint32_t g_last_step_ms;
 void rd_request(int64_t id);
 void rd_request_grid(int64_t id, int e);
-void rd_forget(void);
-void rd_tiny_want(void);
 void covers_later_arm(void);
 void slot_cover_show(int j, int64_t id, const uint16_t *px, int cover);
 int slot_preview(int j, int64_t id);
@@ -1032,29 +1065,68 @@ void page_ctx_of(const level_t *l, int n, struct page_ctx *c);
 void fill_slot(const level_t *l, int n, int j, const struct page_ctx *c);
 int rows_move(int d);
 void fill_slots(const level_t *l, int n);
+/* ...their look, the selection's and the scroll bar's */
+const lv_font_t *wheel_font(int big);
+void rows_style(void);
+int off_when_selected(const layout_elem_t *e);
+void deco_cover_cb(lv_event_t *e);
+void deco_draw_cb(lv_event_t *e);
+void rows_fonts_bg(void);
+void slot_icon(const level_t *l, int i, int j, int playing, int blank, int *x);
+void posbar_style(lv_obj_t *o, const layout_t *l);
+void posbar_place(lv_obj_t *o, const layout_t *l, int shown, int all, int at, int bottom);
+extern lay_sliced_t g_sel_sliced, g_tile_sliced;
+int sel_bar_of(const layout_t *l);
+int sel_radius(const layout_t *l, int bar);
+int sel_line(const layout_t *l);
+void sel_line_style(lv_obj_t *o, const layout_t *l);
+/* The layout's own playing mark's picture now: paused, its paused one if it has one (or_playing: and the
+ * playing one where that one can't be had) */
+const lv_image_dsc_t *mark_picture(const layout_t *l);
+void sel_style(lv_obj_t *sel, const layout_t *l, int bar);   /* a selection's fill, corners and line (not a picture's) */
+void color_slots(int sel_slot);   /* every row coloured, the one the selection is over (sel_slot) in its colours */
+
+/* ---------- ui_tiles.c: a screen of tiles, what Home's tiles and the albums' grid share ---------- */
+
+/* A screen of tiles' frame: the box they are in, the selection and its slide, the mark of what plays, the
+ * grid's measures. Home's tiles (g_tiles.f) and the albums' grid (ui_grid.c's G.f) each have one. */
+struct tile_frame {
+    lv_obj_t *box, *sel, *sel_img, *notch[4], *dot, *bar;
+    lv_obj_t *mimg, *medge;                              /* the layout's playing mark: [list] mark_image, mark_edge */
+    int cols, rows, n, w, h, pitch_x, pitch_y, x0, y0, bottom;   /* the grid, in the tiles' box (bottom: the footer's room) */
+    int on;                                              /* showing, in place of the rows (Home's: Home is on top) */
+    int first;                                           /* the first item shown (a row of tiles' first) */
+    int colored;                                         /* the tile in the selected colours (-1: none) */
+    layout_flags_t colored_common;                       /* ...and the states they were coloured in */
+    int from_x, from_y, to_x, to_y, from_k, to_k;        /* the selection sliding */
+};
+void tf_measure(struct tile_frame *f, const layout_t *l);                       /* the grid's measures, from its layout */
+void tf_build(struct tile_frame *f, const layout_t *l, lay_sliced_t *sliced);   /* the box and the selection, before the tiles are made */
+void tf_marks(struct tile_frame *f, const layout_t *l);                         /* ...the playing mark and the scroll bar, after */
+void tf_mark_place(struct tile_frame *f, const layout_t *l, int dot);           /* the mark on the tile that plays (dot; -1: none) */
+int tf_slide(struct tile_frame *f, int32_t v);                                  /* a step of the selection's slide: the tile to colour as selected */
+/* A render's three parts: the screen moved to show the selection (its row of tiles returned); the selection put or
+ * slid there and the tiles coloured (anim, color: the caller's own); the scroll bar, the slide to a new list */
+int tf_scroll(struct tile_frame *f, level_t *l, int n, int *new_level, int *scrolled);
+void tf_select(struct tile_frame *f, const level_t *l, int n, render_mode_t mode, int new_level, int scrolled, int was,
+               lv_anim_exec_xcb_t anim, void (*color)(int sel_k));
+void tf_done(struct tile_frame *f, const level_t *l, const layout_t *look, int n, int row, render_mode_t mode, int new_level);
 
 /* ---------- ui_home.c: Home's items, and Home as tiles ---------- */
 
 typedef struct { int kind, pack; } pack_row_t;  /* a row of Language packs (packs_rows, ui.c) */
 #define TILES_MAX (3 * LAYOUT_TILE_ROWS_MAX)
 struct tiles {
-    lv_obj_t *box, *sel, *sel_img, *notch[4], *dot, *bar;
-    lv_obj_t *mimg, *medge;                              /* the layout's playing mark: [list] mark_image, mark_edge */
+    struct tile_frame f;                                 /* the box, the selection, the marks, the measures (ui_tiles.c) */
     lv_obj_t *tile[TILES_MAX], *icon[TILES_MAX], *name[TILES_MAX], *detail[TILES_MAX];
     lv_obj_t *pic[TILES_MAX];                            /* an icon that is the layout's own picture ([icon_images]) */
     lv_obj_t *deco[TILES_MAX][LAYOUT_MAX_DECOR];
     uint16_t deco_file[TILES_MAX][LAYOUT_MAX_DECOR];
     unsigned char shown[TILES_MAX], playing[TILES_MAX], accent[TILES_MAX];
     unsigned char opens[TILES_MAX];     /* the item opens more (a list, a page): a layout's state opens_more */
-    int cols, rows, n, w, h, pitch_x, pitch_y, x0, y0, bottom;   /* the grid, in the tiles' box (bottom: the footer's room) */
     int icon_px, icon_base, detail_on, icon_y, name_y;   /* inside a tile */
     int name_h, line_step;                               /* ...its name's height (two lines with tile_wrap), a line and its space */
     const lv_font_t *name_font;                          /* ...its name's font (how many lines a name takes) */
-    int on;                                              /* showing: Home is on top */
-    int first;                                           /* the first item shown (a row of tiles' first) */
-    int colored;                                         /* the tile in the selected colours (-1: none) */
-    layout_flags_t colored_common;                       /* ...and the states they were coloured in */
-    int from_x, from_y, to_x, to_y, from_k, to_k;        /* the selection sliding */
 };
 const char *update_offered(void);
 int id_listed(const char *ids, const char *id);
@@ -1063,7 +1135,6 @@ int packs_offered(int *at);
 int packs_offered_now(int *at);
 void home_load(void);
 void shuffle_library(int albums);
-void home_save(void);
 void home_changed(void);
 void home_hide(int h);
 void home_sync(void);
@@ -1127,6 +1198,7 @@ int band_by_freq(const void *a, const void *b);
 void eqe_changed(int save);
 void eqe_adjust(const level_t *l, int d);
 void eqe_open(const char *name);
+void eq_names_load(void);              /* the EQs on the card, now: their names (S.eq_names) and how many (S.eq_n) */
 int eq_taken(const char *name, const char *self);
 void eqe_new(void);
 void eqe_make(const char *name);
@@ -1155,6 +1227,12 @@ int radio_fetch(int none);
 void radio_keys(void);
 void radio_read(void);
 int rd_on_air(const radio_station_t *st);
+/* Radio opened, the station playing selected, else your first; level_checked 1: nothing selected when no level
+ * was free (0: Home's way, selected all the same) */
+int radio_open(int level_checked);
+/* A station's logo (its own, or its site's icon: kept on the card, LIB_ART_LARGE square RGB565) read into
+ * px: 1, or 0 (st NULL: no station; none kept) */
+int radio_logo_read(const radio_station_t *st, uint16_t *px);
 int rd_random_filter(rdir_query_t *q, char *name, size_t cap);
 void rd_random_row(char *main, size_t mn);
 void rd_free_list(void);
@@ -1171,6 +1249,9 @@ int radio_to_yours(void);
 /* ---------- ui_podcasts.c: Podcasts ---------- */
 
 const char *pod_dir(void);
+/* The playing episode's show's cover (kept on the card, LIB_ART_LARGE square RGB565) read into
+ * px, `bytes` of it: 1, or 0 (no episode, none kept) */
+int pod_cover_read(void *px, size_t bytes);
 void pod_read_episodes(void);
 void pod_free(void);
 void pod_speed_text(int pct, char *out, size_t cap);
@@ -1229,7 +1310,8 @@ void popups_restyle(void);
 void popup_arm(lv_timer_t **timer, lv_timer_cb_t hide, uint32_t ms);
 int scan_overlay_key(ui_key_t k);
 void whats_new_open(void);
-void points_open(int welcome);
+enum { POINTS_NEW, POINTS_WELCOME, POINTS_UPDATE };   /* what's new in this version, the welcome, what's new in the update on offer */
+void points_open(int which);
 int whats_new_key(ui_key_t k);
 int update_overlay_key(ui_key_t k);
 void update_ok(int sel);
@@ -1255,6 +1337,9 @@ void search_run(void);
 void search_settle(void);
 void search_idle(void);
 void entry_empty(void);
+/* The typing screen opened on a name to change: whose (theme 1; eq 1 new, 2 edited; neither: a playlist's) and the
+ * name typed over (NULL: S.entry holds it) */
+void rename_open(const char *title, const char *name, int theme, int eq);
 int level_find(list_kind_t kind);
 void entry_keep(void);
 void entry_unkeep(void);
@@ -1291,10 +1376,62 @@ int letter_next(const level_t *l, int i);
 void show_initial(const level_t *l);
 void marquee_set(int on);
 void marquee_arm(void);
-/* (ui.c) a screen over everything shows (Lyrics, About > Clock ...): nothing under it moves;
+/* (ui_np.c) a screen over everything shows (Lyrics, About > Clock ...): nothing under it moves;
  * ...said by each as it opens and is put away */
 int ui_covered(void);
 void ui_cover_changed(void);
+
+/* ---------- ui_slide.c: the slides between screens, and the pictures of the screen they move ---------- */
+
+/* `touch /tmp/fathom-slides`: each slide between screens (into Now Playing,
+ * out of it, forward, back) says in the log how many frames it drew in how
+ * long, its longest gap between two frames (and at which frame), and the
+ * longest thing the UI's thread did meanwhile (ui_took). For finding what
+ * makes a slide jerk on the H2 (the owner's report: Shuffle all with a 24/96
+ * song over Bluetooth). Looked for at each slide's start: off, it costs nothing. */
+struct slide_timing {
+    int on, tr, frames, gap_at;
+    long t0, last, gap, took_us;
+    const char *took_what;
+};
+extern struct slide_timing g_slide;
+void capture(void);             /* a picture of the screen as it is, before a key changes it: for a slide, if one comes */
+void start_transition(trans_t tr);
+void pending_free(void);        /* the picture taken for a slide (capture) that no slide used: given back */
+void finish_transition(void);   /* a slide under way put at its end, the layers at rest */
+
+/* ---------- ui_np.c: Now Playing, what a layout is told, the timer of what moves in one ---------- */
+
+void anim_arm(void);                        /* the timer of what moves in a layout (strips, meters, a turning cover): woken or put to sleep, as now */
+void lay_common(lay_values_t *v);           /* the calls and states every screen has: the time of day, the battery, how it plays */
+void np_fill(lay_values_t *v, int quiet);   /* ...and what Now Playing says now (quiet: for a header or footer, Now Playing's own parts left) */
+void np_build(void);                        /* Now Playing's parts made from its layout (a theme applied) */
+extern layout_t g_np_layout;
+void np_art_fresh(void);
+void hdr_art_refresh(void);
+void logo_forget(void);
+void render_np(void);
+void load_art(void);
+layout_flags_t states_now(void);
+
+/* ---------- ui_header.c: the header, the footer and the status icons ---------- */
+
+void hdr_title(const char *s);
+void level_head(const level_t *l, char *head, size_t n);
+void foot_refresh(void);   /* the footer said again, if it shows */
+void render_header_status(void);
+extern layout_t g_hdr_layout, g_foot_layout;   /* the header's and the footer's layouts (the theme's own, or Fathom's) */
+void hdr_update(void);                      /* the header told again what it shows (its title, what plays, the states) */
+void status_slots(lv_obj_t *row, lv_obj_t **img, lv_obj_t **sym);   /* the status icons' places made in a row for them */
+void hdr_build(void);     /* the header's parts made from its layout (a theme applied) */
+void foot_build(void);    /* ...and the footer's */
+void foot_update(void);   /* the footer told what plays and the screen's name */
+/* Now Playing on the whole screen (no header over it); its top and height on the screen; the header shown
+ * or hidden as the screen on top has it */
+int np_whole(void);
+int np_top(void);
+int np_h(void);
+void hdr_place(void);
 
 /* ---------- ui_context.c: the context menu ---------- */
 
@@ -1305,6 +1442,10 @@ enum { NPF_SONG, NPF_ALBUM, NPF_ARTIST };
 enum { WR_TOGGLE, WR_LINK, WR_SEARCH, WR_NET };
 int open_context(void);
 void queue_move_follow(level_t *l);
+int queue_first_next(void);
+void queue_opened(level_t *l);
+void queue_follow(level_t *l);
+void queue_play_row(level_t *l, int row);
 void run_context(ctx_action_t a);
 
 /* ---------- ui_settings.c: Settings' rows, values and help ---------- */
@@ -1323,7 +1464,6 @@ int brightness(void);
 void set_brightness(int v);
 int screen_timeout(void);
 int quick_n(void);
-int sound_rows(setting_t *r);
 setting_t setting_at(const level_t *l, int i);
 int setting_rows(list_kind_t k);
 int is_setting_level(list_kind_t k);
@@ -1335,6 +1475,7 @@ int show_help(const level_t *l);
 void help_hide(void);
 void shuffle_prefs_apply(void);
 void setting_ok(setting_t st);
+void sleep_adjust(int dir);             /* the sleep timer, a step of the wheel on */
 
 /* ---------- ui.c, for the files beside it ---------- */
 int is_album_list(list_kind_t k);
@@ -1355,17 +1496,12 @@ uint32_t the_get(int r);
 void list_item(const level_t *l, int i, char *main, size_t mn, char *meta, size_t tn, int *playing);
 extern size_t g_row_title_len;
 extern const struct fill_sig *g_words_sig;
-void words_forget(void);
+/* Two fills of a list the same; ignore_place: but for which rows show and which is selected */
+int sig_equal(const struct fill_sig *a, const struct fill_sig *b, int ignore_place);
 extern const layout_t *g_look;
 extern const lv_font_t *g_row_font, *g_row_vfont;
 const layout_t *look_of(list_kind_t k);
 void look_set(const layout_t *l);
-const lv_font_t *wheel_font(int big);
-void rows_style(void);
-int off_when_selected(const layout_elem_t *e);
-void deco_cover_cb(lv_event_t *e);
-void deco_draw_cb(lv_event_t *e);
-void rows_fonts_bg(void);
 void rows_box_place(void);
 void rows_win_place(list_kind_t k);
 void stop_list_anims(void);
@@ -1379,28 +1515,19 @@ int row_opens(const level_t *l, int i);
  * albums, a Home item its list, a Settings row its page), not one that plays or changes in place */
 int row_opens_more(const level_t *l, int i);
 int arrow_page(const level_t *l, int n);
-void slot_icon(const level_t *l, int i, int j, int playing, int blank, int *x);
 void render(render_mode_t mode);
 extern const char *const HOME_ID[];
 extern int g_new_install;
 int home_hidden_by_default(int h);
 extern const uint32_t HOME_ICON[H_N];
+/* A Home item's icon in the icon font (the update's for H_UPDATE; the offer of packs is made that by its caller) */
+static inline uint32_t home_icon_cp(int hid) { return hid == H_UPDATE ? UPDATE_ICON : HOME_ICON[hid]; }
 void packs_look(void);
 int list_count(const level_t *l);
 int packs_rows(pack_row_t *r);
 extern layout_t g_list_layout, g_home_layout;
 extern int g_home_own;
-void posbar_style(lv_obj_t *o, const layout_t *l);
-void posbar_place(lv_obj_t *o, const layout_t *l, int shown, int all, int at, int bottom);
-extern lay_sliced_t g_sel_sliced, g_tile_sliced;
-int sel_bar_of(const layout_t *l);
-int sel_radius(const layout_t *l, int bar);
-int sel_line(const layout_t *l);
-void sel_line_style(lv_obj_t *o, const layout_t *l);
-void hdr_title(const char *s);
-void level_head(const level_t *l, char *head, size_t n);
 void anim_run(lv_obj_t *var, lv_anim_exec_xcb_t cb, int from, int to, int ms);
-void start_transition(trans_t tr);
 const lv_image_dsc_t *pixel_icon(int k);
 /* The layout's own picture for icon k (pixel_icon's numbers: a Home item's, H_UPDATE, PIXEL_SMART, PIXEL_MOVE), from
  * its [icon_images]; NULL: Fathom's own */
@@ -1432,18 +1559,15 @@ void grid_marquee(int on);
  * (and its memory given back) on a theme without one or on any other list (ui_theme_edit.c) */
 void themes_preview_render(const level_t *l);
 void utf8_of(uint32_t c, char out[5]);
-layout_flags_t states_now(void);
 extern long g_render_head_us;
 int row_initial(const level_t *l, int i);
 int push(list_kind_t kind, const char *title, int64_t parent);
-void load_art(void);
 int stack_full(void);
 int net_or_ask(int then, const char *need);
 void pop(void);
 int push_ui(list_kind_t kind, const char *title, int64_t parent);
 int press_twice(uint32_t *armed, const char *again);
 int wheel_step(int n);
-void capture(void);
 int push_as(list_kind_t kind, const char *title, int64_t parent, int ui, int fav);
 int wifi_ask_if_off(int then);
 lv_obj_t *overlay_new(void);
@@ -1457,14 +1581,9 @@ void failure_toast(int need_mb, const char *message);
 int packs_needed(int *at);
 int packs_getting(void);
 int packs_rows_now(pack_row_t *r);
-extern layout_t g_np_layout;
-void np_art_fresh(void);
-void hdr_art_refresh(void);
-void logo_forget(void);
-void render_np(void);
-void foot_refresh(void);   /* the footer said again, if it shows */
-void render_header_status(void);
-void playlists_load(level_t *l);
+/* The theme's own layout of a screen read into l, else Fathom's: 1 if it is the theme's (whose: for what the log says) */
+int screen_layout(layout_screen_t screen, layout_t *l, const char *whose);
+const lv_image_dsc_t *pixel_icon_big(int k);   /* Pixel Pastel's icon k drawn large (Now Playing's radio sign) */
 void playlists_changed(void);
 int rename_load(int64_t id);
 int slot_under_pill(void);
@@ -1473,7 +1592,6 @@ int is_track_list(list_kind_t k);
 int wifi_row(int i, int *net);
 void pod_speed_next(void);
 void favs_changed(void);
-void level_load(level_t *l);
 void pop_level(int stay);
 int push_from_here(list_kind_t kind, const char *title, int64_t parent, int ui);
 void np_levels_close(void);

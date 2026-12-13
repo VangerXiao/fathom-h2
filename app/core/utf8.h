@@ -39,4 +39,20 @@ static inline size_t utf8_whole(const char *s, size_t n)
     return n - (i - 1) < need ? i - 1 : n;
 }
 
+/* A text made one line, where it stands: its control characters (line
+ * breaks, tabs: what taggers, CD databases and radio stations leave in
+ * titles) as one space a run, none at the ends. */
+static inline void utf8_one_line(char *s)
+{
+    size_t w = 0;
+    int gap = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < 0x20 || *p == 0x7F) { gap = 1; continue; }
+        if (gap && w) s[w++] = ' ';
+        gap = 0;
+        s[w++] = (char)*p;
+    }
+    s[w] = '\0';
+}
+
 #endif

@@ -12,7 +12,7 @@ import sys
 
 # Home items in the UI's order: now playing, shuffle, search, albums, artists,
 # album artists, songs, playlists, favourites, recently added, history, radio,
-# settings, then genres, composers, years, folders, podcasts, shuffle albums
+# settings, then genres, composers, years, folders, podcasts, shuffle albums, queue
 ICONS = {
     'nowplaying': [
         '..........',
@@ -225,6 +225,18 @@ ICONS = {
         'X.X...XXX.',
         'XXX....X..',
         '..........'],
+    # Queue: three lines, the last two short beside a play triangle (what plays next)
+    'queue': [
+        '..........',
+        'XXXXXXXXX.',
+        '..........',
+        'XXXXXXXXX.',
+        '..........',
+        'XXXX..X...',
+        '......XX..',
+        'XXXX..XXX.',
+        '......XX..',
+        '......X...'],
     # Home's "Update available!", shown only while there's one: not a Home item
     # Settings > Home can show or move (H_UPDATE, after the items)
     'update': [
@@ -266,7 +278,7 @@ ICONS = {
 # (in the UI's H_* order: items added later come after settings)
 ORDER = ['nowplaying', 'shuffle', 'search', 'albums', 'artists', 'albumartists', 'songs',
          'playlists', 'favourites', 'recent', 'history', 'radio', 'settings',
-         'genres', 'composers', 'years', 'folders', 'podcasts', 'shufflealbums', 'update', 'smart', 'move']
+         'genres', 'composers', 'years', 'folders', 'podcasts', 'shufflealbums', 'queue', 'update', 'smart', 'move']
 
 
 def main(out, preview):

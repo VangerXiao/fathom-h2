@@ -54,7 +54,7 @@ int pack_remove(const char *dir, const pack_info_t *p);
  * packs_refuse: the fetch that can't start now, and why (no Wi-Fi), as a
  * failure. packs_seq changes whenever anything of that does (progress too);
  * packs_gen changes when a pack came or went: the text is to be drawn again.
- * packs_busy: fetching now. At the player's end: packs_stop_ask, then
+ * packs_busy: fetching now. At the player's end: packs_cancel, then
  * packs_stop_wait (1: the thread has ended; 0: not within ms, and it is left). */
 enum { PACK_ABSENT, PACK_GETTING, PACK_THERE, PACK_FAILED };
 /* A fetch's progress before its first bytes are here: the name is being
@@ -77,7 +77,6 @@ void     packs_refuse(int i, const char *why);
 unsigned packs_seq(void);
 unsigned packs_gen(void);
 int      packs_busy(void);
-void     packs_stop_ask(void);
 int      packs_stop_wait(int ms);
 
 /* Another place to fetch the zips from than their own addresses ("" or NULL:

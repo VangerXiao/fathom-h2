@@ -23,6 +23,10 @@ static int offline;                  /* no server answers (Wi-Fi up, no internet
 static _Atomic int hold;
 static _Atomic int held;      /* a feed's fetch waits while hold is set (held: one is waiting) */
 static char fetched[32][200];        /* the addresses asked for, in order (the first 32) */
+/* The worker's niceness at each fetch and at the last download: what it set itself, and what the
+ * system says of the thread (on Linux; elsewhere a thread has none of its own: 0) */
+static int fetch_nice[32], fetch_real[32], dl_nice, dl_real;
+
 static int in_log(const char *url)
 {
     for (int i = 0; i < fetches && i < 32; i++)
@@ -33,7 +37,11 @@ static int in_log(const char *url)
 static long fake_fetch(const char *url, char *buf, size_t cap, const volatile int *abort)
 {
     (void)abort;
-    if (fetches < 32) snprintf(fetched[fetches], sizeof fetched[0], "%s", url);
+    if (fetches < 32) {
+        snprintf(fetched[fetches], sizeof fetched[0], "%s", url);
+        fetch_nice[fetches] = podsync_test_nice();
+        fetch_real[fetches] = thread_nice_now();
+    }
     fetches++;
     while (hold && !strstr(url, "itunes.apple.com") && !strstr(url, "chapters.json")) {
         held = 1;
@@ -102,6 +110,8 @@ static int64_t fake_download(const char *url, const char *path, http_progress_fn
     if (strstr(url, ".jpg")) return fake_image(url, path, progress, ctx, abort);
     dl_calls++;
     dl_at = fetches;
+    dl_nice = podsync_test_nice();
+    dl_real = thread_nice_now();
     if (dl_answer == 0) {                            /* an empty answer: an empty file, as http_download leaves */
         FILE *z = fopen(path, "wb");
         if (z) fclose(z);
@@ -683,6 +693,22 @@ int main(void)
             }
             CHECKF(podsync_search_result(found1, 4, &nf1) == 1 && nf1 == 1, "the search answered (%d)", nf1);
             CHECKF(pod_downloaded(dir, sid, &ae[0]), "the episode downloaded");
+            /* behind the music, the interface and the waveform of the song playing: the round nobody
+             * asked for and the download (minutes of the H2's one core); the search, and feeds read
+             * by hand, at the worker's own; and the round at the lowest again after the search */
+            int own = thread_nice_now(), low = own < 19 ? 19 : own, feeds_at = by_hand ? own : low;
+            int last = 0;                             /* the last feed read */
+            for (int i = 0; i < fetches && i < 32; i++)
+                if (!strstr(fetched[i], "itunes.apple.com") && !strstr(fetched[i], "chapters.json")) last = i;
+            CHECKF(at >= 0 && at < 32 && fetch_nice[at] == own, "the search at the worker's own niceness (%d, own %d)",
+                   at >= 0 && at < 32 ? fetch_nice[at] : -1, own);
+            CHECKF(fetch_nice[0] == feeds_at && fetch_nice[last] == feeds_at && last > (by_hand ? 0 : at),
+                   "the feeds %s: %d, then %d (to be %d)", by_hand ? "at its own" : "at the lowest", fetch_nice[0], fetch_nice[last], feeds_at);
+            CHECKF(dl_nice == low, "the download at the lowest (%d)", dl_nice);
+#ifdef __linux__
+            CHECKF(fetch_real[0] == feeds_at && at >= 0 && at < 32 && fetch_real[at] == own && fetch_real[last] == feeds_at && dl_real == low,
+                   "...and the thread's own says so: %d, %d, %d, %d", fetch_real[0], fetch_real[at >= 0 && at < 32 ? at : 0], fetch_real[last], dl_real);
+#endif
             pod_delete_download(dir, sid, &ae[0]);
         }
         podsync_stop();

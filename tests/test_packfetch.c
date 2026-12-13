@@ -310,7 +310,7 @@ int main(void)
     g_deaf = 1;                                      /* a download that doesn't look at the flag (a name lookup) */
     CHECK(packs_get(0) == 0);
     usleep(50000);
-    packs_stop_ask();
+    packs_cancel();
     t0 = ms_now();
     CHECK(packs_stop_wait(200) == 0);
     CHECK(ms_now() - t0 < 600);

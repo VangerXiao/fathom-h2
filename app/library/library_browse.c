@@ -164,10 +164,11 @@ static void sql_list_put(sqlite3_context *ctx, int argc, sqlite3_value **argv)
     (void)argc;
     list_run_t *r = *(list_run_t **)sqlite3_user_data(ctx);
     if (!r) { sqlite3_result_error(ctx, "no list", -1); return; }
-    int64_t *ni = vec_room(r->out->ids, r->out->n, &r->cap, 256, sizeof *ni);
-    if (!ni) { r->nomem = 1; sqlite3_result_error_nomem(ctx); return; }
-    r->out->ids = ni;
-    r->out->ids[r->out->n++] = sqlite3_value_int64(argv[0]);
+    if (ids_push(&r->out->ids, &r->out->n, &r->cap, 256, sqlite3_value_int64(argv[0]))) {
+        r->nomem = 1;
+        sqlite3_result_error_nomem(ctx);
+        return;
+    }
     sqlite3_result_int(ctx, 1);
 }
 
@@ -211,6 +212,12 @@ static int list_one(library_t *lib, lib_view_t view, int64_t parent, lib_list_t 
     return 0;
 }
 
+/* The music's top folder (what a folder view of 0 lists): its id, or 0 */
+static int64_t top_folder(library_t *lib)
+{
+    return db_int(lib->db, "SELECT id FROM folders WHERE parent=0 ORDER BY length(path) LIMIT 1", 0, 0);
+}
+
 static int list_ids(library_t *lib, lib_view_t view, int64_t parent, int64_t album, lib_list_t *out)
 {
     int64_t smart_cut = 0;
@@ -219,8 +226,7 @@ static int list_ids(library_t *lib, lib_view_t view, int64_t parent, int64_t alb
         memset(out, 0, sizeof *out);
         return -1;
     }
-    if (view == LIB_FOLDER && parent == 0)     /* (0: the top folder's) */
-        parent = db_int(lib->db, "SELECT id FROM folders WHERE parent=0 ORDER BY length(path) LIMIT 1", 0, 0);
+    if (view == LIB_FOLDER && parent == 0) parent = top_folder(lib);   /* (0: the top folder's) */
     memset(out, 0, sizeof *out);
     out->view = view;
     if (list_one(lib, view, parent, out)) return out->n;
@@ -234,10 +240,7 @@ static int list_ids(library_t *lib, lib_view_t view, int64_t parent, int64_t alb
     if (view == LIB_SMART && smart_cut) sqlite3_bind_int64(s, 1, smart_cut);
     int cap = 0, rc;
     while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
-        int64_t *ni = vec_room(out->ids, out->n, &cap, 256, sizeof *ni);
-        if (!ni) { rc = SQLITE_NOMEM; break; }
-        out->ids = ni;
-        out->ids[out->n++] = sqlite3_column_int64(s, 0);
+        if (ids_push(&out->ids, &out->n, &cap, 256, sqlite3_column_int64(s, 0))) { rc = SQLITE_NOMEM; break; }
     }
     sqlite3_finalize(s);
     return list_ended(out, rc, "a list");
@@ -256,15 +259,9 @@ int library_list(library_t *lib, lib_view_t view, int64_t parent, lib_list_t *ou
     return list_ids(lib, view, parent, 0, out);
 }
 
-/* A view of one album's songs (LIB_CREDIT_TRACKS, LIB_COMPOSER_TRACKS): parent's, on album_id */
-static int list_on_album(library_t *lib, lib_view_t view, int64_t parent, int64_t album_id, lib_list_t *out)
-{
-    return list_ids(lib, view, parent, album_id, out);
-}
-
 int library_list_credit_tracks(library_t *lib, int64_t artist_id, int64_t album_id, lib_list_t *out)
 {
-    return list_on_album(lib, LIB_CREDIT_TRACKS, artist_id, album_id, out);
+    return list_ids(lib, LIB_CREDIT_TRACKS, artist_id, album_id, out);   /* (the artist's, on that album) */
 }
 
 int library_artist_tracks(library_t *lib, int64_t artist_id, int credited, lib_list_t *out)
@@ -303,10 +300,7 @@ static int append_each(sqlite3_stmt *s, const int64_t *ids, int n, int64_t two, 
         sqlite3_bind_int64(s, 1, ids[i]);
         if (two) sqlite3_bind_int64(s, 2, two);
         while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
-            int64_t *ni = vec_room(out->ids, out->n, &cap[0], 256, sizeof *ni);
-            if (!ni) return SQLITE_NOMEM;
-            out->ids = ni;
-            out->ids[out->n++] = sqlite3_column_int64(s, 0);
+            if (ids_push(&out->ids, &out->n, cap, 256, sqlite3_column_int64(s, 0))) return SQLITE_NOMEM;
         }
     }
     return rc;
@@ -360,10 +354,7 @@ static int fav_tracks(library_t *lib, lib_view_t view, lib_list_t *out)
                                         : library_list(lib, LIB_PLAYLIST_TRACKS, favs.ids[i], &t);
         if (r < 0) rc = SQLITE_ERROR;
         for (int j = 0; r > 0 && j < t.n; j++) {
-            int64_t *ni = vec_room(out->ids, out->n, &cap, 256, sizeof *ni);
-            if (!ni) { rc = SQLITE_NOMEM; break; }
-            out->ids = ni;
-            out->ids[out->n++] = t.ids[j];
+            if (ids_push(&out->ids, &out->n, &cap, 256, t.ids[j])) { rc = SQLITE_NOMEM; break; }
         }
         library_list_free(&t);
     }
@@ -381,7 +372,7 @@ int library_group_tracks(library_t *lib, lib_view_t view, int64_t id, lib_list_t
         return fav_tracks(lib, view, out);
     if (view == LIB_FOLDER) {
         /* the folder and those in it, in their paths' order; each one's songs by path, as it lists them */
-        if (id == 0) id = db_int(lib->db, "SELECT id FROM folders WHERE parent=0 ORDER BY length(path) LIMIT 1", 0, 0);
+        if (id == 0) id = top_folder(lib);
         sqlite3_stmt *f = prep(lib->db, "WITH RECURSIVE f(id) AS (SELECT ?1 UNION SELECT d.id FROM folders d JOIN f ON d.parent=f.id)"
                                         " SELECT f.id FROM f JOIN folders d ON d.id=f.id ORDER BY d.path");
         lib_list_t dirs = {0};
@@ -421,8 +412,7 @@ int library_count(library_t *lib, lib_view_t view, int64_t parent)
     int64_t cut = 0;
     const char *sql = list_sql(view, parent, &cut);
     if (!sql) return -1;
-    if (view == LIB_FOLDER && parent == 0)     /* (0: the top folder's, as library_list) */
-        parent = db_int(lib->db, "SELECT id FROM folders WHERE parent=0 ORDER BY length(path) LIMIT 1", 0, 0);
+    if (view == LIB_FOLDER && parent == 0) parent = top_folder(lib);   /* (0: the top folder's, as library_list) */
     char *q = sqlite3_mprintf("SELECT COUNT(*) FROM (%s)", sql);
     sqlite3_stmt *s = q ? prep(lib->db, q) : NULL;
     sqlite3_free(q);
@@ -473,7 +463,7 @@ int library_needs_art(library_t *lib)
 
 int library_list_composer_tracks(library_t *lib, int64_t composer_id, int64_t album_id, lib_list_t *out)
 {
-    return list_on_album(lib, LIB_COMPOSER_TRACKS, composer_id, album_id, out);
+    return list_ids(lib, LIB_COMPOSER_TRACKS, composer_id, album_id, out);   /* (the composer's, on that album) */
 }
 
 void library_artist_counts(library_t *lib, int64_t artist_id, int *nalbums, int *ncredit_albums)
@@ -765,6 +755,13 @@ static void shuf_loose(shuf_read_t *r, shuf_track_t *t, int album, int artist)
     }
 }
 
+/* r ready for lib's rows: nothing compiled yet, no genre looked at */
+static void shuf_read_init(shuf_read_t *r, library_t *lib)
+{
+    *r = (shuf_read_t){.lib = lib};
+    for (size_t i = 0; i < sizeof r->genre / sizeof r->genre[0]; i++) r->genre[i].spoken = -1;
+}
+
 static void shuf_read_done(shuf_read_t *r)
 {
     sqlite3_finalize(r->text);
@@ -826,11 +823,14 @@ static int works_next(library_t *lib, sqlite3_stmt **q, uint32_t a, uint32_t b)
     return !between;
 }
 
+/* Song i of the function's `first`, its items `stride` apart (each inside a
+ * larger item, or not): shuf_works' and shuf_places' */
+#define SHUF_AT(i) ((shuf_track_t *)((char *)first + (size_t)(i) * stride))
+
 /* (lib: songs asked for by id, not every song of their albums: two parts
  * with others of their album between them aren't consecutive) */
 static void shuf_works(shuf_track_t *first, size_t stride, int n, library_t *lib)
 {
-#define SHUF_AT(i) ((shuf_track_t *)((char *)first + (size_t)(i) * stride))   /* (each inside a larger item, or not) */
     sqlite3_stmt *q = NULL;
     for (int i = 0; i < n;) {
         int j = i + 1, parts = 1;
@@ -843,7 +843,6 @@ static void shuf_works(shuf_track_t *first, size_t stride, int n, library_t *lib
         i = j;
     }
     sqlite3_finalize(q);
-#undef SHUF_AT
 }
 
 /* (album, disc, track, id order) */
@@ -934,7 +933,6 @@ static int tie_ranks(library_t *lib, shuf_tie_t *tie, int n, int64_t songs)
  * many the library has. 0, or -1 (no memory: ties left as they came). */
 static int shuf_places(library_t *lib, void *first, size_t stride, int n, int64_t songs)
 {
-#define SHUF_AT(i) ((shuf_track_t *)((char *)first + (size_t)(i) * stride))
 #define SHUF_TIED(i, j) (SHUF_AT(j)->album == SHUF_AT(i)->album && SHUF_AT(j)->disc == SHUF_AT(i)->disc && \
                          SHUF_AT(j)->track == SHUF_AT(i)->track)
     int nt = 0, most = 0, r = 0;
@@ -994,7 +992,6 @@ static int shuf_places(library_t *lib, void *first, size_t stride, int n, int64_
     }
     return r;
 #undef SHUF_TIED
-#undef SHUF_AT
 }
 
 int library_shuffle_tracks(library_t *lib, shuf_track_t **out) { return library_shuffle_tracks_room(lib, out, NULL); }
@@ -1013,8 +1010,8 @@ int library_shuffle_tracks_room(library_t *lib, shuf_track_t **out, int *room)
         int want = all > *room && all < INT32_MAX ? (int)all : *room;
         if (want > 0 && (*out = malloc((size_t)want * sizeof **out))) cap = want;
     }
-    shuf_read_t r = {.lib = lib};
-    for (size_t i = 0; i < sizeof r.genre / sizeof r.genre[0]; i++) r.genre[i].spoken = -1;
+    shuf_read_t r;
+    shuf_read_init(&r, lib);
     while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
         shuf_track_t *nt = vec_room(*out, n, &cap, 1024, sizeof *nt);
         if (!nt) { rc = SQLITE_NOMEM; break; }
@@ -1128,8 +1125,8 @@ int library_shuffle_tracks_for(library_t *lib, const int64_t *ids, int n, shuf_t
     sqlite3_stmt *s = prep(lib->db, "SELECT " SHUF_COLS " FROM tracks WHERE id=?");
     shuf_at_t *w = n > 0 ? malloc((size_t)n * sizeof *w) : NULL;
     if (!s || !w) { sqlite3_finalize(s); free(w); return -1; }
-    shuf_read_t r = {.lib = lib};
-    for (size_t i = 0; i < sizeof r.genre / sizeof r.genre[0]; i++) r.genre[i].spoken = -1;
+    shuf_read_t r;
+    shuf_read_init(&r, lib);
     int rc = SQLITE_DONE;
     for (int i = 0; rc == SQLITE_DONE && i < n; i++) {
         sqlite3_reset(s);
@@ -1171,13 +1168,8 @@ static int fav_key(library_t *lib, lib_fav_t kind, int64_t id, char *key, size_t
     const char *sql = kind == LIB_FAV_ALBUM ? "SELECT key FROM albums WHERE id=?1"
                     : kind == LIB_FAV_ARTIST ? "SELECT key FROM artists WHERE id=?1"
                     : kind == LIB_FAV_PLAYLIST ? "SELECT path FROM playlists WHERE id=?1" : NULL;
-    sqlite3_stmt *q = sql ? prep(lib->db, sql) : NULL;
     key[0] = '\0';
-    if (!q) return -1;
-    sqlite3_bind_int64(q, 1, id);
-    if (sqlite3_step(q) == SQLITE_ROW) copy_col(q, 0, key, cap);
-    sqlite3_finalize(q);
-    return key[0] ? 0 : -1;
+    return sql ? db_text(lib->db, sql, id, key, cap) : -1;
 }
 
 int library_set_fav(library_t *lib, lib_fav_t kind, int64_t id, int on)

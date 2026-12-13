@@ -308,11 +308,12 @@ int main(void)
     CHECK(tags_picture(path, &data, &len) == 0 && len == 22 && data && !memcmp(data, "\xFF\xD8\xFF\xE0", 4));
     free(data);
 
-    /* The compilation flag (iTunes' TCMP; v2.2's TCP): with no album artist,
-     * or the song's own artist there, the album artist is "Various Artists";
-     * another album artist stays; "0" isn't the flag */
+    /* The compilation flag (iTunes' TCMP; v2.2's TCP) is read and the album
+     * artist stays as tagged (none, the song's own artist, another): what the
+     * flag means for the song is the scan's to say, with its album's other
+     * songs (test_scan: test_compilation_judged). "0" isn't the flag */
     static const struct { int v; const char *flag, *aa, *want; } CMP[] = {
-        {3, "1", NULL, "Various Artists"}, {2, "1", NULL, "Various Artists"}, {4, "1", "Comp Artist", "Various Artists"},
+        {3, "1", NULL, ""}, {2, "1", NULL, ""}, {4, "1", "Comp Artist", "Comp Artist"},
         {3, "1", "DJ Mixer", "DJ Mixer"}, {3, "0", NULL, ""},
     };
     for (size_t i = 0; i < sizeof CMP / sizeof *CMP; i++) {
@@ -337,7 +338,7 @@ int main(void)
     snprintf(path, sizeof path, "%s/compx.mp3", dir);
     write_mp3(path, 3, 0, NULL, &fr, NULL);
     CHECK(tags_read(path, &t) == 0 && t.compilation);
-    CHECK_STR(t.album_artist, "Various Artists");
+    CHECK_STR(t.album_artist, "");
 
     /* Frames compressed or encrypted are skipped, not read as text; a v2.3 frame's group
      * byte comes before its body */
@@ -400,7 +401,7 @@ int main(void)
         CHECKF(t.has_rg_album && t.rg_album_gain == -7.25f && t.rg_album_peak == 0.5f, "album gain %d %.3f peak %.3f",
                t.has_rg_album, t.rg_album_gain, t.rg_album_peak);
         CHECK(t.compilation);
-        CHECK_STR(t.album_artist, "Various Artists");
+        CHECK_STR(t.album_artist, "");
     }
 
     /* A ReplayGain gain past ±24 dB is a damaged tag: none (a "+1000 dB"

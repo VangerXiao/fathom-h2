@@ -3,6 +3,7 @@
 /* The player on the H2: measuring loudness for volume levelling, and the
  * reader helper's work (main_int.h). Out of main.c, where it stood. */
 #include "main_int.h"
+#include "core/mem.h"
 
 /* ---------- volume levelling: measuring loudness ----------
  * Tracks without ReplayGain tags are measured (EBU R128) on a low-priority
@@ -100,8 +101,7 @@ static void *rg_thread(void *arg)
     int64_t id;
     char path[1024];
     int measured = 0, tagged = 0;
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    double t0 = clock_fsec();
     /* the song the player died measuring, last time: marked as one that couldn't
      * be measured, or it would be the first tried at every start */
     char died[32];
@@ -153,9 +153,8 @@ static void *rg_thread(void *arg)
         else measured++;
         library_rg_store(g_rg_lib, id, &rg);
         if ((measured + tagged) % 50 == 0) {
-            clock_gettime(CLOCK_MONOTONIC, &t1);
             fprintf(stderr, "levelling: %d measured, %d from tags, %.0f s\n", measured, tagged,
-                    (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9);
+                    clock_fsec() - t0);
         }
     }
     library_trying_done("level", &trying);
@@ -163,9 +162,8 @@ static void *rg_thread(void *arg)
      * until the next scan otherwise, started from this thread's low
      * priority. Not one a scan has just taken over.) */
     reader_close_nowait();
-    clock_gettime(CLOCK_MONOTONIC, &t1);
     fprintf(stderr, "levelling: %d measured, %d from tags in %.0f s\n", measured, tagged,
-            (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9);
+            clock_fsec() - t0);
     g_rg_running = 0;
     return NULL;
 }
@@ -179,11 +177,41 @@ void rg_stop(void)
     g_rg_lib = NULL;
 }
 
+/* ---------- the playing song's waveform (player/waver.h) ----------
+ * The player's worker measures it behind the music. Every second: whether it
+ * may (not while the library is scanned: the card and the memory are the
+ * scan's; nor as a USB drive or DAC; and no new one while memory is short),
+ * and a line in the log for each song
+ * measured: how long it took, and how many times faster than it plays. */
+#define WAVES_MEM_KB 5000              /* (the H2 has 7 to 10 MB available while it plays) */
+static void waves_poll(void)
+{
+    waver_t *w = g_player ? player_waver(g_player) : NULL;
+    if (!w) return;
+    /* (a second decoder beside the one playing: a few hundred KB for FLAC and MP3, more for what
+     * FFmpeg reads; not started with less to spare than WAVES_MEM_KB. Not known: as if there were) */
+    long kb = mem_available_kb();
+    waver_allow(w, g_scan_state == 1 || g_usb_drive || g_relay ? WAVER_NONE : kb >= 0 && kb < WAVES_MEM_KB ? WAVER_NO_NEW : WAVER_ALL);
+    static unsigned said;
+    waver_stats_t s;
+    waver_stats(w, &s);
+    if (s.measured == said) return;
+    said = s.measured;
+    double secs = s.last.rate ? (double)(s.last.total ? s.last.total : s.last.frames) / s.last.rate : 0;
+    fprintf(stderr, "waves: a song of %.0f s (%s %d/%u) measured in %u ms (%.0f times as fast as it plays); "
+            "%u measured (%u ahead, %u after a preview, the last in %u ms), %u from the store, %u dropped; "
+            "%u of %u songs shown theirs, %u ms after they started on average\n",
+            secs, s.last.codec, s.last.bits, s.last.rate, s.last_ms, s.last_ms ? secs * 1000.0 / s.last_ms : 0,
+            s.measured, s.ahead, s.previews, s.preview_ms, s.found, s.stopped,
+            s.answered, s.songs, s.answered ? s.answer_ms / s.answered : 0);
+}
+
 /* Every second: start measuring while charging and idle, with levelling on
  * (off, the default: no use for it; measured songs are kept), stop otherwise. */
 void rg_poll(lv_timer_t *t)
 {
     (void)t;
+    waves_poll();
     int playing = 0;
     if (g_player) {
         player_now_t now;

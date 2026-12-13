@@ -170,6 +170,8 @@ void cf_apple_url(const cf_album_t *a, char *out, size_t cap)
 
 static int year_of(const char *date) { return date && isdigit((unsigned char)date[0]) ? atoi(date) : 0; }
 
+static void cf_rate(const cf_album_t *a, cf_match_t *m);
+
 static int by_score(const void *x, const void *y)
 {
     const cf_match_t *a = x, *b = y;
@@ -180,7 +182,7 @@ static int by_score(const void *x, const void *y)
 
 int cf_parse_mb(const char *json, size_t len, const cf_album_t *a, cf_match_t *out, int max)
 {
-    json_t root = json_root(json, len), groups, g, v, credits, c;
+    json_t root = json_root(json, len), groups, g, credits, c;
     if (!json_member(root, "release-groups", &groups) || json_type(groups) != JSON_ARRAY) return -1;
     size_t at = 0;
     int n = 0;
@@ -188,17 +190,17 @@ int cf_parse_mb(const char *json, size_t len, const cf_album_t *a, cf_match_t *o
         cf_match_t m;
         char id[64] = "", date[32] = "";
         memset(&m, 0, sizeof m);
-        if (!json_member(g, "id", &v) || json_string(v, id, sizeof id) <= 0) continue;
+        if (json_get_string(g, "id", id, sizeof id) <= 0) continue;
         if (strspn(id, "0123456789abcdefABCDEF-") != strlen(id)) continue;   /* (a MusicBrainz id: put in an address) */
-        if (json_member(g, "title", &v)) json_string(v, m.title, sizeof m.title);
-        if (json_member(g, "first-release-date", &v)) json_string(v, date, sizeof date);
-        if (json_member(g, "score", &v)) m.relevance = (int)json_int(v, 0);
+        json_get_string(g, "title", m.title, sizeof m.title);
+        json_get_string(g, "first-release-date", date, sizeof date);
+        m.relevance = (int)json_get_int(g, "score", 0);
         if (json_member(g, "artist-credit", &credits) && json_type(credits) == JSON_ARRAY) {
             size_t ca = 0;
             while (json_next(credits, &ca, &c)) {     /* "Name" + "joinphrase", each */
                 char part[256] = "", join[64] = "";
-                if (json_member(c, "name", &v)) json_string(v, part, sizeof part);
-                if (json_member(c, "joinphrase", &v)) json_string(v, join, sizeof join);
+                json_get_string(c, "name", part, sizeof part);
+                json_get_string(c, "joinphrase", join, sizeof join);
                 size_t l = strlen(m.artist);
                 snprintf(m.artist + l, sizeof m.artist - l, "%s%s", part, join);
             }
@@ -215,7 +217,7 @@ int cf_parse_mb(const char *json, size_t len, const cf_album_t *a, cf_match_t *o
 
 int cf_parse_apple(const char *json, size_t len, const cf_album_t *a, cf_match_t *out, int max)
 {
-    json_t root = json_root(json, len), res, r, v;
+    json_t root = json_root(json, len), res, r;
     if (!json_member(root, "results", &res) || json_type(res) != JSON_ARRAY) return -1;
     size_t at = 0;
     int n = 0, order = 0;
@@ -224,10 +226,10 @@ int cf_parse_apple(const char *json, size_t len, const cf_album_t *a, cf_match_t
         char date[40] = "", img[512] = "";
         memset(&m, 0, sizeof m);
         order++;
-        if (!json_member(r, "artworkUrl100", &v) || json_string(v, img, sizeof img) <= 0) continue;
-        if (json_member(r, "collectionName", &v)) json_string(v, m.title, sizeof m.title);
-        if (json_member(r, "artistName", &v)) json_string(v, m.artist, sizeof m.artist);
-        if (json_member(r, "releaseDate", &v)) json_string(v, date, sizeof date);
+        if (json_get_string(r, "artworkUrl100", img, sizeof img) <= 0) continue;
+        json_get_string(r, "collectionName", m.title, sizeof m.title);
+        json_get_string(r, "artistName", m.artist, sizeof m.artist);
+        json_get_string(r, "releaseDate", date, sizeof date);
         char *size = strstr(img, "100x100bb");      /* the same picture at 300 px (shown at 136) */
         if (size) snprintf(m.image, sizeof m.image, "%.*s300x300bb%s", (int)(size - img), img, size + 9);
         else snprintf(m.image, sizeof m.image, "%s", img);
@@ -244,7 +246,7 @@ int cf_parse_apple(const char *json, size_t len, const cf_album_t *a, cf_match_t
     return n;
 }
 
-void cf_rate(const cf_album_t *a, cf_match_t *m)
+static void cf_rate(const cf_album_t *a, cf_match_t *m)
 {
     char wa[256], wt[256], ma[256], mt[256];
     cf_norm(a->artist, 0, wa, sizeof wa);
@@ -732,22 +734,10 @@ void cf_stop_ask(void)
 int cf_stop_wait(int ms)
 {
     if (!C.started) return 1;
-    /* In steps of 100 ms counted on the clock that only goes forward: a
-     * condition's wait goes by the wall clock, which is set days ahead (or
-     * back) when the network first gives the time. */
-    int64_t until = clock_ms() + ms;
+    /* (in steps counted on the clock that only goes forward: cond_wait_flag,
+     * core/thread.h) */
     pthread_mutex_lock(&C.mu);
-    while (!C.done) {
-        if (ms < 0) { pthread_cond_wait(&C.done_cv, &C.mu); continue; }
-        int64_t rest = until - clock_ms();
-        if (rest <= 0) break;
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += (rest < 100 ? (long)rest : 100) * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-        pthread_cond_timedwait(&C.done_cv, &C.mu, &ts);
-    }
-    int back = C.done;
+    int back = cond_wait_flag(&C.done_cv, &C.mu, &C.done, ms);
     C.started = 0;
     C.left = !back;
     pthread_mutex_unlock(&C.mu);

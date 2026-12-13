@@ -119,6 +119,8 @@ typedef struct {
     int need_mb;            /* and for want of space: how many MB it needs (0: not that) */
     int no_net;             /* UI_UPD_FAILED: the update is on the card (ready again once there's room, or to
                              * be finished at a restart): Try again asks nothing of the network */
+    char notes[1024];       /* UI_UPD_AVAILABLE: what's new in `latest`, a point per line (net/update.h's
+                             * update_notes_summary); "" not known: Updates has no What's new row then */
 } ui_update_t;
 enum { UI_UPD_CHECK, UI_UPD_START, UI_UPD_CANCEL, UI_UPD_INSTALL };
 /* Uninstall Fathom (Settings > About > Uninstall Fathom): HiBy's update file
@@ -448,14 +450,16 @@ const char *ui_test_lyric_line(int next);   /* ({lyric}, or next: {lyric_next}; 
 int ui_test_backdrop(void);      /* (Now Playing's backdrop: -1 none, 0 no pixels made, 1 made, not shown (no cover:
                                   *  its bg), 2 the cover blurred shows) */
 int ui_test_dial(void);          /* (Now Playing's first dial: its angle, tenths of a degree) */
+int ui_test_np_cover_colours(unsigned *a, unsigned *b);   /* (Now Playing's cover as drawn: its colours, 3 for more than two, and the first two) */
 int ui_test_spin(void);          /* (a spinning cover's angle as drawn, tenths of a degree) */
 /* The radio's cover for the song playing (LIB_ART_LARGE square, RGB565,
  * copied), or NULL: the radio sign. */
 void ui_set_radio_art(const uint16_t *px);
 /* Where the sound goes, shown on Now Playing ("Headphones", a USB DAC's name). */
 void ui_set_output(const char *name);
-/* Pure mode is on for the output playing now; bitperfect: and the samples
- * reach the DAC untouched (Now Playing's "Bit-perfect", under the progress bar). */
+/* Pure mode is on for the output playing now; bitperfect: the samples reach
+ * the DAC untouched, in Pure mode or not (Now Playing's "Bit-perfect", under
+ * the progress bar). */
 void ui_set_pure(int pure, int bitperfect);
 /* The screen is lit (1) or off (0): animations run only while it's lit. */
 void ui_set_awake(int on);
@@ -494,8 +498,7 @@ int ui_test_grid(int *x, int *y, const char **name, int *covers, int *reads, lon
 /* ...and its fills' gradients (tests): 1 if its ground runs to [screen] bg_to, 2 if its selection to [selection]
  * bg_to (0: neither, or no grid made) */
 int ui_test_grid_gradients(void);
-int ui_test_grid_previews(void);
-int ui_test_grid_read_in(void);    /* (the albums' grid: covers the reader read for it, ahead or while spinning) */   /* (the albums' grid: tiles showing their previews now, the wheel spinning) */
+int ui_test_grid_previews(void);   /* (the albums' grid: tiles showing their previews now, the wheel spinning) */
 /* Home's pane (tests): 1 if it shows, what it shows (its key: "a<album>", "i"...), whether a cover, and the colour
  * (RGB565) of the cover's middle pixel */
 int ui_test_pane(const char **key, int *cover, unsigned *middle);
@@ -524,6 +527,20 @@ const char *ui_test_empty(void);   /* (the open list's message when it has no ro
 int ui_test_row(const char *text);
 /* What the open list's row i shows on its right (its meta: "On", "Connected"); "" none (tests). */
 const char *ui_test_row_meta(int i);
+/* The open list's row i is drawn greyed (the Queue's songs heard already) (tests). */
+int ui_test_row_dim(int i);
+int ui_test_row_opa_at(int i);
+/* The open list's row i ends in the arrow of a row that opens another page (tests). */
+int ui_test_row_arrow(int i);
+/* The points screen (What's new, Tips): how many points it has; -1: it isn't up (tests). */
+int ui_test_points(void);
+/* ...how far down its points are now, in pixels (0: at the top; -1: it isn't up), and whether
+ * a line of text is cut by its window's edge now (while it slides; never at rest) (tests). */
+int ui_test_points_y(void);
+int ui_test_points_cut(void);
+/* A text on the screen that names a key with its brackets still on ("<Play>": a hint that
+ * missed tr_keys), or NULL when there is none (tests). */
+const char *ui_test_raw_key(void);
 /* The message over the screen now (a toast, a setting's help); NULL: none (tests). */
 const char *ui_test_toast(void);
 /* The Lyrics screen (tests): -2 it isn't up; else how its song's lyrics stand
@@ -580,6 +597,7 @@ void ui_test_rows_dump(char *out, size_t cap);   /* each row's state, as text */
 int ui_test_row_icon(const char *text, uint32_t *cp, int *ink, const void **pic);   /* a row's icon: its glyph, or its picture */
 int ui_test_row_opa(const char *text);   /* a row's opacity (255: whole; -1: no such row shown) */
 int ui_test_row_ink(const char *text, uint32_t *rgb);   /* a row's text colour, or its title's (0: no such row shown) */
+int ui_test_row_deco_bg(const char *text, int k, uint32_t *rgb);   /* its k-th box's ground: 1 and *rgb, 0 none, -1 no such row or box */
 int ui_test_set_text_oom(void);    /* a label's text copy freed how many times once a copy had no memory (1) */
 
 #endif

@@ -1,0 +1,148 @@
+From: Fathom
+Subject: [PATCH] label: marked words in another colour
+
+A hint names the key to press ("Play: 7 days"), and the name reads as a word
+of the sentence unless it is set apart. LVGL 9 has no way to colour part of a
+label (8's recolor is gone; spans are another widget, without a label's
+scrolling and its cut with dots). Two characters below U+0020, which LVGL
+already measures as nothing and doesn't draw (lv_text_is_marker), now set a
+word apart: the letters between LV_TEXT_MARK_ON and LV_TEXT_MARK_OFF are
+drawn in the colour given to lv_label_set_mark_color, one for every label
+(the theme's accent). lv_label_set_mark_plain turns that off for a label
+that sits on a ground the colour doesn't read on (a highlighted row). A
+marked word is one word, so the state starts again at each line. Nothing
+changes for a text without the marks, or before a colour is set.
+
+diff --git a/src/draw/lv_draw_label.c b/src/draw/lv_draw_label.c
+--- a/src/draw/lv_draw_label.c
++++ b/src/draw/lv_draw_label.c
+@@ -269,6 +269,7 @@
+ 
+         /*Write all letter of a line*/
+         i = 0;
++        bool in_mark = false;   /*Fathom: a marked word doesn't go over a line's end*/
+ #if LV_USE_BIDI
+         char * bidi_txt = lv_malloc(line_end - line_start + 1);
+         LV_ASSERT_MALLOC(bidi_txt);
+@@ -292,6 +293,9 @@
+             uint32_t letter;
+             uint32_t letter_next;
+             lv_text_encoded_letter_next_2(bidi_txt, &letter, &letter_next, &i);
++
++            if(letter == LV_TEXT_MARK_ON) in_mark = true;
++            else if(letter == LV_TEXT_MARK_OFF) in_mark = false;
+ 
+             letter_w = lv_font_get_glyph_width(font, letter, letter_next);
+ 
+@@ -330,7 +334,7 @@
+                 cb(draw_unit, NULL, &fill_dsc, &bg_coords);
+             }
+             else {
+-                draw_letter_dsc.color = dsc->color;
++                draw_letter_dsc.color = in_mark && dsc->mark ? dsc->mark_color : dsc->color;
+             }
+ 
+             draw_letter(draw_unit, &draw_letter_dsc, &pos, font, letter, cb);
+diff --git a/src/draw/lv_draw_label.h b/src/draw/lv_draw_label.h
+--- a/src/draw/lv_draw_label.h
++++ b/src/draw/lv_draw_label.h
+@@ -25,6 +25,11 @@
+  *********************/
+ #define LV_DRAW_LABEL_NO_TXT_SEL (0xFFFF)
+ 
++/** Fathom: two characters in a text that set a word apart (a key's name in a hint), drawn in another
++ *  colour. Below U+0020, so already without width and not drawn (lv_text_is_marker). */
++#define LV_TEXT_MARK_ON  0x01
++#define LV_TEXT_MARK_OFF 0x02
++
+ /**********************
+  *      TYPEDEFS
+  **********************/
+@@ -53,6 +58,9 @@
+      * < 1: malloc buffer and copy `text` there.
+      * 0: `text` is const and it's pointer will be valid during rendering.*/
+     uint8_t text_local : 1;
++    /** Fathom: 1: the letters between LV_TEXT_MARK_ON and LV_TEXT_MARK_OFF are drawn in `mark_color`. */
++    uint8_t mark : 1;
++    lv_color_t mark_color;
+     lv_draw_label_hint_t * hint;
+ } lv_draw_label_dsc_t;
+ 
+diff --git a/src/widgets/label/lv_label.c b/src/widgets/label/lv_label.c
+--- a/src/widgets/label/lv_label.c
++++ b/src/widgets/label/lv_label.c
+@@ -220,6 +220,25 @@
+     }
+ 
+     lv_label_refr_text(obj);
++}
++
++static lv_color_t mark_color;
++static bool mark_color_set;
++
++void lv_label_set_mark_color(lv_color_t color)
++{
++    mark_color = color;
++    mark_color_set = true;
++}
++
++void lv_label_set_mark_plain(lv_obj_t * obj, bool plain)
++{
++    LV_ASSERT_OBJ(obj, MY_CLASS);
++
++    lv_label_t * label = (lv_label_t *)obj;
++    if(label->mark_plain == plain) return;
++    label->mark_plain = plain;
++    lv_obj_invalidate(obj);
+ }
+ 
+ void lv_label_set_long_mode(lv_obj_t * obj, lv_label_long_mode_t long_mode)
+@@ -796,6 +815,11 @@
+     lv_obj_init_draw_label_dsc(obj, LV_PART_MAIN, &label_draw_dsc);
+     lv_bidi_calculate_align(&label_draw_dsc.align, &label_draw_dsc.bidi_dir, label->text);
+ 
++    if(mark_color_set && !label->mark_plain) {
++        label_draw_dsc.mark = 1;
++        label_draw_dsc.mark_color = mark_color;
++    }
++
+     label_draw_dsc.sel_start = lv_label_get_text_selection_start(obj);
+     label_draw_dsc.sel_end = lv_label_get_text_selection_end(obj);
+     if(label_draw_dsc.sel_start != LV_DRAW_LABEL_NO_TXT_SEL && label_draw_dsc.sel_end != LV_DRAW_LABEL_NO_TXT_SEL) {
+diff --git a/src/widgets/label/lv_label.h b/src/widgets/label/lv_label.h
+--- a/src/widgets/label/lv_label.h
++++ b/src/widgets/label/lv_label.h
+@@ -116,6 +116,22 @@
+ void lv_label_set_long_mode(lv_obj_t * obj, lv_label_long_mode_t long_mode);
+ 
+ /**
++ * Fathom: the colour every label draws its marked words in (the letters between LV_TEXT_MARK_ON and
++ * LV_TEXT_MARK_OFF in its text). Until it is set they are drawn as the rest of the text.
++ * Nothing is redrawn by it: set it before the screens are drawn again.
++ * @param color         the colour
++ */
++void lv_label_set_mark_color(lv_color_t color);
++
++/**
++ * Fathom: draw a label's marked words in its text's own colour (on a ground the marks' colour
++ * doesn't read on), or in the marks' colour again.
++ * @param obj           pointer to a label object
++ * @param plain         true: in the text's colour
++ */
++void lv_label_set_mark_plain(lv_obj_t * obj, bool plain);
++
++/**
+  * Set where text selection should start
+  * @param obj       pointer to a label object
+  * @param index     character index from where selection should start. `LV_LABEL_TEXT_SELECTION_OFF` for no selection
+diff --git a/src/widgets/label/lv_label_private.h b/src/widgets/label/lv_label_private.h
+--- a/src/widgets/label/lv_label_private.h
++++ b/src/widgets/label/lv_label_private.h
+@@ -53,6 +53,7 @@
+     uint8_t expand : 1;                 /**< Ignore real width (used by the library with LV_LABEL_LONG_SCROLL) */
+     uint8_t dot_tmp_alloc : 1;          /**< 1: dot is allocated, 0: dot directly holds up to 4 chars */
+     uint8_t invalid_size_cache : 1;     /**< 1: Recalculate size and update cache */
++    uint8_t mark_plain : 1;             /**< Fathom: 1: marked words in the text's own colour */
+ };
+ 
+ 

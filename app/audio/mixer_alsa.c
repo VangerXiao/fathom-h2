@@ -5,6 +5,7 @@
  * attenuator on the H2): kernel control ioctls only, no alsa-lib.
  */
 #include "audio/mixer_alsa.h"
+#include "core/path.h"
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -16,6 +17,13 @@
 #include <sound/asound.h>
 #include <sound/tlv.h>
 
+/* The card's control device (ctl_dev, or the first card's), opened with
+ * flags (O_RDWR, O_RDONLY) and closed across an exec: the fd, or -1. */
+static int ctl_open(const char *ctl_dev, int flags)
+{
+    return open(ctl_dev ? ctl_dev : "/dev/snd/controlC0", flags | O_CLOEXEC);
+}
+
 static void elem_id(struct snd_ctl_elem_id *id, const char *name)
 {
     memset(id, 0, sizeof *id);
@@ -26,7 +34,7 @@ static void elem_id(struct snd_ctl_elem_id *id, const char *name)
 int mixer_open(mixer_t *m, const char *ctl_dev, const char *control)
 {
     memset(m, 0, sizeof *m);
-    m->fd = open(ctl_dev ? ctl_dev : "/dev/snd/controlC0", O_RDWR | O_CLOEXEC);
+    m->fd = ctl_open(ctl_dev, O_RDWR);
     if (m->fd < 0) return -1;
     snprintf(m->name, sizeof m->name, "%s", control);
     struct snd_ctl_elem_info info;
@@ -111,7 +119,7 @@ int mixer_value_for_db(mixer_t *m, long cdb)
 
 int mixer_find_playback_volume(const char *ctl_dev, char *name)
 {
-    int fd = open(ctl_dev ? ctl_dev : "/dev/snd/controlC0", O_RDWR | O_CLOEXEC);
+    int fd = ctl_open(ctl_dev, O_RDWR);
     if (fd < 0) return -1;
     struct snd_ctl_elem_list list;
     memset(&list, 0, sizeof list);
@@ -122,10 +130,7 @@ int mixer_find_playback_volume(const char *ctl_dev, char *name)
         if (list.pids && ioctl(fd, SNDRV_CTL_IOCTL_ELEM_LIST, &list) == 0) {
             for (unsigned i = 0; i < list.used && found < 0; i++) {
                 const char *n = (const char *)list.pids[i].name;
-                size_t l = strlen(n);
-                if (list.pids[i].iface != SNDRV_CTL_ELEM_IFACE_MIXER || l < 16 ||
-                    strcmp(n + l - 16, " Playback Volume"))
-                    continue;
+                if (list.pids[i].iface != SNDRV_CTL_ELEM_IFACE_MIXER || !path_ends(n, " Playback Volume")) continue;
                 struct snd_ctl_elem_info info;
                 memset(&info, 0, sizeof info);
                 info.id = list.pids[i];
@@ -151,7 +156,7 @@ static int enum_info(int fd, const char *control, struct snd_ctl_elem_info *info
 
 int mixer_enum_count(const char *ctl_dev, const char *control)
 {
-    int fd = open(ctl_dev ? ctl_dev : "/dev/snd/controlC0", O_RDONLY | O_CLOEXEC);
+    int fd = ctl_open(ctl_dev, O_RDONLY);
     if (fd < 0) return -1;
     struct snd_ctl_elem_info info;
     int n = enum_info(fd, control, &info, 0) ? -1 : (int)info.value.enumerated.items;
@@ -161,7 +166,7 @@ int mixer_enum_count(const char *ctl_dev, const char *control)
 
 int mixer_enum_get(const char *ctl_dev, const char *control, char *name, int cap)
 {
-    int fd = open(ctl_dev ? ctl_dev : "/dev/snd/controlC0", O_RDONLY | O_CLOEXEC);
+    int fd = ctl_open(ctl_dev, O_RDONLY);
     if (fd < 0) return -1;
     struct snd_ctl_elem_value v;
     memset(&v, 0, sizeof v);
@@ -179,7 +184,7 @@ int mixer_enum_get(const char *ctl_dev, const char *control, char *name, int cap
 
 int mixer_enum_set(const char *ctl_dev, const char *control, int item)
 {
-    int fd = open(ctl_dev ? ctl_dev : "/dev/snd/controlC0", O_RDWR | O_CLOEXEC);
+    int fd = ctl_open(ctl_dev, O_RDWR);
     if (fd < 0) return -1;
     struct snd_ctl_elem_value v;
     memset(&v, 0, sizeof v);

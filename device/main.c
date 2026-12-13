@@ -100,57 +100,6 @@ static void on_usr1(int s) { (void)s; g_shot = 1; }
 /* kill -USR2 $(pidof fathom-player): USB drive mode, as if chosen (development, tests) */
 static void on_usr2(int s) { (void)s; g_usb_req = 1; }
 
-void screen_shot(void)
-{
-    /* a full-screen panel on the top layer (charging, USB drive) covers the screen */
-    lv_obj_t *what = lv_screen_active(), *top = lv_layer_top();
-    for (int i = (int)lv_obj_get_child_count(top) - 1; i >= 0; i--) {
-        lv_obj_t *c = lv_obj_get_child(top, i);
-        if (lv_obj_get_width(c) >= LV_HOR_RES && lv_obj_get_height(c) >= LV_VER_RES) { what = c; break; }
-    }
-    lv_draw_buf_t *img = lv_snapshot_take(what, LV_COLOR_FORMAT_RGB888);
-    /* the top layer's other things shown, drawn over it (blended: round corners) */
-    for (uint32_t i = 0; img && what == lv_screen_active() && i < lv_obj_get_child_count(top); i++) {
-        lv_obj_t *c = lv_obj_get_child(top, (int32_t)i);
-        if (lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) continue;
-        lv_draw_buf_t *o = lv_snapshot_take(c, LV_COLOR_FORMAT_ARGB8888);
-        if (!o) continue;
-        lv_area_t a;
-        lv_obj_get_coords(c, &a);
-        /* (the snapshot is the object with its shadow's margin all round) */
-        int32_t ext = ((int32_t)o->header.w - lv_area_get_width(&a)) / 2, x0 = a.x1 - ext, y0 = a.y1 - ext;
-        for (int32_t y = 0; y < (int32_t)o->header.h; y++) {
-            if (y0 + y < 0 || y0 + y >= (int32_t)img->header.h) continue;
-            const uint8_t *s = o->data + (size_t)y * o->header.stride;
-            uint8_t *d = img->data + (size_t)(y0 + y) * img->header.stride;
-            for (int32_t x = 0; x < (int32_t)o->header.w; x++) {
-                if (x0 + x < 0 || x0 + x >= (int32_t)img->header.w) continue;
-                const uint8_t *p = s + 4 * x;            /* B, G, R, A */
-                uint8_t *q = d + 3 * (x0 + x);
-                for (int k = 0; k < 3; k++) q[k] = (uint8_t)((p[k] * p[3] + q[k] * (255 - p[3])) / 255);
-            }
-        }
-        lv_draw_buf_destroy(o);
-    }
-    FILE *f = img ? fopen("/tmp/fathom-screen.bmp", "wbe") : NULL;
-    if (f) {
-        int w = img->header.w, h = img->header.h, row = (w * 3 + 3) & ~3;
-        uint32_t v[] = {54u + (uint32_t)row * h, 0, 54, 40, (uint32_t)w, (uint32_t)h};
-        uint8_t hdr[54] = {'B', 'M'};
-        for (int i = 0; i < 6; i++)
-            for (int b = 0; b < 4; b++) hdr[2 + 4 * i + b] = (uint8_t)(v[i] >> (8 * b));
-        hdr[26] = 1; hdr[28] = 24;
-        fwrite(hdr, 1, sizeof hdr, f);
-        static const uint8_t pad[3];
-        for (int y = h - 1; y >= 0; y--) {   /* LVGL's RGB888 is B,G,R, as BMP wants */
-            fwrite(img->data + (size_t)y * img->header.stride, 1, (size_t)w * 3, f);
-            fwrite(pad, 1, (size_t)(row - w * 3), f);
-        }
-        fclose(f);
-    }
-    if (img) lv_draw_buf_destroy(img);
-}
-
 static void every_second(lv_timer_t *t) { (void)t; ui_tick_1s(); }
 
 /* Clean power off: init stops the player (S90fathom), unmounts the card, and the
@@ -222,7 +171,7 @@ static void every_100ms(lv_timer_t *t)
  * (a key; an output that just came or went: what follows it, its EQ, at the
  * usual pace). Each poll keeps its period either way (polls() counts in
  * quarters of a second). */
-static void polls_pace(void)
+void polls_pace(void)
 {
     if (!g_polls) return;
     uint32_t ms = g_screen_on || g_relay || fast_held() ? 250 : 1000;
@@ -231,7 +180,7 @@ static void polls_pace(void)
     if (ms == 250) lv_timer_ready(g_polls);       /* (back to it: a look at once) */
 }
 
-static void fast_tick_now(void)
+void fast_tick_now(void)
 {
     fast_hold();
     if (g_fast && g_fast_ms != 100) {
@@ -255,198 +204,6 @@ static void hook_language_set(const char *name)
     snprintf(path, sizeof path, "%s/lang/%s.txt", g_data_dir, name ? name : "");
     if (lang_load(name && name[0] ? path : NULL)) fprintf(stderr, "lang: can't read %s\n", path);
     else fprintf(stderr, "lang: %s, %d texts\n", name && name[0] ? name : "English", lang_count());
-}
-
-
-/* The network can be used: Wi-Fi has an address, or (on the bench, over USB)
- * a proxy is set: http_proxy=http://10.42.0.2:PORT. */
-int net_up(void) { return wifi_connected() || getenv("http_proxy") != NULL; }
-
-/* Why it can't, for what was asked while it couldn't */
-const char *net_why(void)
-{
-    return !wifi_on() ? "Wi-Fi is off: Settings > Wi-Fi" : "Not connected yet: Settings > Wi-Fi";
-}
-
-/* Every 250 ms: Wi-Fi's news (a network joined, an error) and its screens. */
-static void wifi_poll(lv_timer_t *t)
-{
-    (void)t;
-    static unsigned seen;
-    unsigned s = wifi_seq();
-    if (s == seen) return;
-    seen = s;
-    char msg[200];
-    if (wifi_take_message(msg, sizeof msg)) {
-        int ms = 2000 + 40 * (int)strlen(msg);     /* (long enough to read: why a join failed is a sentence or two) */
-        ui_toast(msg, ms > 7000 ? 7000 : ms);
-    }
-    radio_net_feed();   /* (first: what the UI kept for the connection starts with the network known to be there) */
-    ui_wifi_changed();
-}
-
-/* ---- the network drive (Settings > Network drive) ---- */
-
-/* Its password, and SSH's: made up the first time, kept in the settings (on
- * the card, like the Wi-Fi passwords: readable by anyone holding it). Letters
- * and digits that can't be mistaken for one another on the screen. */
-static const char *made_up_password(const char *key, int fresh)
-{
-    static char pw[2][65];             /* (a password hand-written in settings.ini: up to 64 bytes, as fathom-ssh takes) */
-    char *p = pw[!strcmp(key, "ssh.password")];
-    snprintf(p, sizeof pw[0], "%s", settings_get(key, ""));
-    if (fresh || strlen(p) < 8) {
-        static const char set[] = "abcdefghjkmnpqrstuvwxyz23456789";
-        rng_t r;
-        rng_seed(&r, rng_os_seed(), (uint64_t)clock_ms32());
-        for (int i = 0; i < 8; i++) p[i] = set[rng_below(&r, (uint32_t)(sizeof set - 1))];
-        p[8] = '\0';
-        settings_set(key, p);
-        settings_save();                /* (fathom-ssh reads it at the next start) */
-    }
-    return p;
-}
-static const char *share_password(int fresh) { return made_up_password("share.password", fresh); }
-
-static void hook_share_do(int what)
-{
-    int on = settings_get_int("share.on", 0);
-    if (what == UI_SHARE_TOGGLE) {
-        on = !on;
-        settings_set_int("share.on", on);
-        share_set(on, share_password(0));
-    } else if (what == UI_SHARE_NEW_PASSWORD) {
-        share_set(on, share_password(1));
-    }
-}
-
-/* ---- SSH (Settings > SSH) ---- */
-
-static void hook_ssh_do(int what)
-{
-    int on = settings_get_int("ssh.on", 0);
-    if (what == UI_SSH_TOGGLE) {
-        on = !on;
-        settings_set_int("ssh.on", on);
-        settings_save();                /* (and fathom-ssh's start-up, before the player's) */
-        ssh_set(on, made_up_password("ssh.password", 0));
-    } else if (what == UI_SSH_NEW_PASSWORD) {
-        ssh_set(on, made_up_password("ssh.password", 1));
-    }
-}
-
-/* Twice a second: the drive follows Wi-Fi; music copied to it (or moved,
- * deleted) is picked up once the copying has stopped for a while; and the
- * clock, when NTP (fathom-ntp) or an HTTPS answer has just set it, is kept
- * for the next start. */
-static int g_share_rescan;
-
-static void net_poll(lv_timer_t *t)
-{
-    (void)t;
-    static unsigned seen;
-    share_set_wifi(wifi_connected());
-    unsigned s = share_seq();
-    if (s != seen) { seen = s; ui_share_changed(); }
-    static unsigned ssh_seen;
-    unsigned ss = ssh_seq();
-    if (ss != ssh_seen) { ssh_seen = ss; ui_ssh_changed(); }
-    if (share_take_changes()) g_share_rescan = 1;
-    if (g_share_rescan && !g_scan_state && !g_usb_drive) {
-        g_share_rescan = 0;
-        fprintf(stderr, "share: music changed over the network: rescanning\n");
-        sync();                         /* the scan reads the FAT directly */
-        scan_start();
-    }
-    clock_poll();
-}
-
-/* ---- screen: brightness levels, timeout and dimming ----
- *
- * Brightness is one of UI_BRIGHTNESS_LEVELS steps onto the PWM (level_pwm),
- * never fully dark while the screen is on. With a timeout set, the screen
- * dims to 30 % five seconds before it turns off; any key undims it. While the
- * screen is off, play/pause, Prev/Next and volume still work unless Settings >
- * Display > Keys with screen off turned them off (the H2 has no hold switch:
- * that is one, for presses in a pocket or a bag), and only Power turns it back on.
- */
-
-static int g_dimmed;
-static int g_level = UI_BRIGHTNESS_DEFAULT, g_timeout = UI_TIMEOUT_DEFAULT;
-uint32_t g_last_input;
-
-/* The H2's backlight goes dark below about 49/255 rather than dimming, so
- * level 1 is 50 and the rest follow a gentle curve (exponent 1.6) up to 255.
- * Dimming before the screen turns off never goes below that floor either. */
-#define BRIGHTNESS_FLOOR 50
-
-static int level_pwm(int level)
-{
-    int max = DISP(backlight_max)();
-    double f = (double)(level - 1) / (UI_BRIGHTNESS_LEVELS - 1);
-    int v = BRIGHTNESS_FLOOR + (int)lround((max - BRIGHTNESS_FLOOR) * pow(f, 1.6));
-    return v < BRIGHTNESS_FLOOR ? BRIGHTNESS_FLOOR : v > max ? max : v;
-}
-
-static void screen_apply(void)
-{
-    int pwm = level_pwm(g_level);
-    if (!g_screen_on) pwm = 0;
-    else if (g_dimmed) pwm = pwm * 3 / 10 > BRIGHTNESS_FLOOR ? pwm * 3 / 10 : BRIGHTNESS_FLOOR;
-    DISP(set_backlight_raw)(pwm);
-}
-
-void screen_set(int on)
-{
-    if (on != g_screen_on) ui_set_awake(on);
-    if (on && !g_screen_on) wifi_wake();                     /* (out and back: a saved network may be in range) */
-    wifi_screen(on);                                         /* (dark: the signal's strength isn't asked for) */
-    if (!on && g_screen_on) library_release_memory(g_lib);   /* the database's cache: nothing browses meanwhile */
-    g_screen_on = on;
-    input_set_screen(on);              /* (Power wakes on its press, and turns off on its release) */
-    if (on) fast_tick_now();           /* the player and the polls at their usual pace again... */
-    else polls_pace();                 /* ...or the polls once a second (the player's tick finds out by itself) */
-    g_dimmed = 0;
-    g_last_input = clock_ms32();
-    screen_apply();
-}
-
-void screen_activity(void)
-{
-    g_last_input = clock_ms32();
-    if (g_dimmed) { g_dimmed = 0; screen_apply(); }
-}
-
-/* The backlight alone, at the brightness chosen, or off: the screens that
- * come before the player is up (nothing else of screen_set is set up yet). */
-void screen_backlight(int on)
-{
-    int level = settings_get_int("display.brightness", UI_BRIGHTNESS_DEFAULT);
-    if (level < 1 || level > UI_BRIGHTNESS_LEVELS) level = UI_BRIGHTNESS_DEFAULT;
-    DISP(set_backlight_raw)(on ? level_pwm(level) : 0);
-}
-
-static void hook_brightness(int level) { g_level = level; g_dimmed = 0; screen_apply(); }
-static void hook_timeout(int seconds) { g_timeout = seconds; g_last_input = clock_ms32(); }
-
-int usb_powered(void)
-{
-    char s[8];
-    return sysfile_line(USB_ONLINE, s, sizeof s) == 0 && s[0] == '1';
-}
-
-static void screen_timer(lv_timer_t *t)
-{
-    (void)t;
-    int timeout = g_transport && (g_timeout <= 0 || g_timeout > TRANSPORT_TIMEOUT_S) ? TRANSPORT_TIMEOUT_S : g_timeout;
-    if (!g_screen_on || timeout <= 0) return;
-    if (!g_transport && settings_get_int("display.on_charging", UI_ON_CHARGING_DEFAULT) && usb_powered()) { g_last_input = clock_ms32(); return; }
-    uint32_t idle = clock_ms32() - g_last_input, limit = (uint32_t)timeout * 1000;
-    if (idle >= limit) screen_set(0);
-    else if (!g_dimmed && limit > 5000 && idle >= limit - 5000 && settings_get_int("display.dim", UI_DIM_DEFAULT)) {
-        g_dimmed = 1;
-        screen_apply();
-    }
 }
 
 /* ---- Settings hooks: DAC filter, rescan, About ---- */
@@ -570,38 +327,6 @@ static void idle_timer(lv_timer_t *t)
     uint32_t since = g_last_input > idle_since ? g_last_input : idle_since;
     if (!idle_since) { idle_since = now; return; }
     if (now - since >= (uint32_t)minutes * 60000) power_off("Idle: powering off");
-}
-
-/* ---- the clock's floor between stops (DATA/clock-last) ----
- * The H2's clock doesn't run while it's off, and a start puts it back to the
- * last time known (clockset.c: settings.ini's clock.last, set at every stop
- * and whenever the clock is set). Kept every 5 minutes as well, so a power
- * cut doesn't set it back further than that. That was settings.ini written
- * whole each time (a new file, the FAT, the folder's entry), at rest and all
- * night on a charger: 288 times a day. Now the 5-minute mark goes to a file
- * of its own, written over itself in place (one sector, nothing allocated),
- * and the start takes the later of the two. A clock set back (by hand) is
- * followed within 10 s, and at every stop. */
-static char g_clock_mark[600];
-
-void clock_mark(int sync)
-{
-    if (!g_clock_mark[0]) return;
-    char t[24];
-    snprintf(t, sizeof t, "%lld", (long long)time(NULL));
-    file_put_small(g_clock_mark, t, sync);
-}
-
-void clock_mark_restore(void)
-{
-    long long t = 0;
-    FILE *f = g_clock_mark[0] ? fopen(g_clock_mark, "re") : NULL;
-    if (f && fscanf(f, "%lld", &t) != 1) t = 0;
-    if (f) fclose(f);
-    if (t > 0 && t < DT_END && time(NULL) < (time_t)t) {   /* (past 2038 too; not a damaged one) */
-        struct timeval tv = {(time_t)t + 1, 0};
-        if (settimeofday(&tv, NULL)) perror("settimeofday");
-    }
 }
 
 /* ---- the queue, kept across restarts (DATA/queue.txt) ---- */
@@ -1030,7 +755,7 @@ static int stop_player(player_t *player, engine_t *eng, library_t *lib)
      * clean stop marked. */
     dnscache_hurry();      /* (a lookup not answered while Bluetooth called: not waited for, not asked again) */
     podsync_stop_ask();    /* (a download under way: dropped, its .part removed) */
-    packs_stop_ask();      /* (a pack being fetched: dropped; what it left is cleared by the next fetch) */
+    packs_cancel();        /* (a pack being fetched: dropped; what it left is cleared by the next fetch) */
     cf_stop_ask();
     ricon_stop_ask();      /* (an icon being fetched: dropped) */
     lf_stop_ask();         /* (lyrics being looked up: dropped) */
@@ -1048,16 +773,14 @@ static int stop_player(player_t *player, engine_t *eng, library_t *lib)
          * player, no UI). One not back by then is left and ends with the
          * player; what it was writing (a .part, a .tmp) is removed when its
          * worker next starts. (Unsubscribes still waiting are done here.) */
+        static int (*const stop_wait[])(int) = {podsync_stop_wait, cf_stop_wait, ricon_stop_wait, packs_stop_wait,
+                                                lf_stop_wait};
         uint32_t t0 = clock_ms32();
-        int back = podsync_stop_wait(2000);
-        int ms = 2000 - (int)(clock_ms32() - t0);
-        back += cf_stop_wait(ms > 0 ? ms : 0);
-        ms = 2000 - (int)(clock_ms32() - t0);
-        back += ricon_stop_wait(ms > 0 ? ms : 0);
-        ms = 2000 - (int)(clock_ms32() - t0);
-        back += packs_stop_wait(ms > 0 ? ms : 0);
-        ms = 2000 - (int)(clock_ms32() - t0);
-        back += lf_stop_wait(ms > 0 ? ms : 0);
+        int back = 0;
+        for (size_t i = 0; i < sizeof stop_wait / sizeof stop_wait[0]; i++) {
+            int ms = 2000 - (int)(clock_ms32() - t0);
+            back += stop_wait[i](ms > 0 ? ms : 0);
+        }
         if (back < 5) fprintf(stderr, "fathom-player: %d of the network's workers not back in 2 s: left\n", 5 - back);
         LAT("main: network workers stopped");
     }
@@ -1137,8 +860,7 @@ int main(int argc, char **argv)
         update_parts_clean();          /* (what an update's copy cut short left) */
     }
     clock_restore();
-    snprintf(g_clock_mark, sizeof g_clock_mark, "%s/clock-last", data);
-    clock_mark_restore();                 /* (the later of the two: a power cut since the last stop) */
+    clock_mark_init(data);                /* (the later of the two: a power cut since the last stop) */
     /* HTTPS (radio): certificates checked against the bundle on the card */
     ff_set_ca_file("/mnt/sd/fathom/share/ca-certificates.crt");
     netclock_set_fetcher(clock_from_https);   /* (the time before a secure connection, when unset) */
@@ -1206,6 +928,8 @@ int main(int argc, char **argv)
 
     start_t st = {.force_scan = force_scan};
     library_set_before_upgrade(player_library_upgrade);   /* (an update's new player: no going back once it has) */
+    /* (a key's name in a hint, on the screens before the UI is up too: "Hold Power to turn off") */
+    lv_label_set_mark_color(lv_color_hex(theme_key_color(&themes[theme])));
     library_t *lib = start_library(data, music, &themes[theme], theme_fonts, &st);
     int have = st.have;
     char usb_msg[128];
@@ -1227,6 +951,11 @@ int main(int argc, char **argv)
     g_eng = out_is_alsa ? eng : NULL;   /* USB DACs need the ALSA output to switch */
     player_t *player = eng ? player_new(lib, eng) : NULL;
     g_player = player;
+    if (player) {                       /* the songs' waveforms (a theme's progress bar with style = wave), kept in DATA */
+        char waves[620];
+        snprintf(waves, sizeof waves, "%s/waves.bin", data);
+        player_set_waves(player, waves);
+    }
     snprintf(g_queue_path, sizeof g_queue_path, "%s/queue.txt", data);
     LAT("main: engine");
     /* Paused where it was. Not over a library new at this start (set aside as
@@ -1258,9 +987,7 @@ int main(int argc, char **argv)
         if (resumed) player_restore_albums(player);
         settings_set_int("shuffle.albums", 0);
     }
-    g_level = settings_get_int("display.brightness", UI_BRIGHTNESS_DEFAULT);
-    if (g_level < 1 || g_level > UI_BRIGHTNESS_LEVELS) g_level = UI_BRIGHTNESS_DEFAULT;
-    g_timeout = settings_get_int("display.timeout", UI_TIMEOUT_DEFAULT);
+    screen_init();
     static ui_hooks_t hooks = {
         .brightness = hook_brightness, .screen_timeout = hook_timeout, .fonts = ui_theme_fonts,
         .icon = ui_theme_icon,

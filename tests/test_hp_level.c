@@ -17,9 +17,33 @@ static void test_bt_step(void)
     CHECK(bt_step_level(126, 1, 4, 127) == 127 && bt_step_level(2, -1, 4, 127) == 0);
 }
 
+/* Who has the sound when the headphone jack changes: jack_output_change(hp_was, hp, on_bt, bt_connected, other) */
+static void test_jack_output(void)
+{
+    /* wired headphones plugged in while Bluetooth ones play: they take over */
+    CHECK(jack_output_change(0, 1, 1, 1, 0) == JACK_TAKES_OVER);
+    /* ...and give the sound back when unplugged, the Bluetooth ones still connected */
+    CHECK(jack_output_change(1, 0, 0, 1, 0) == JACK_GIVES_BACK);
+    /* ...but not when those have gone meanwhile (the H2's own output stays, as ever) */
+    CHECK(jack_output_change(1, 0, 0, 0, 0) == JACK_STAYS);
+    /* no Bluetooth: plugging in and out is the wired route's own business */
+    CHECK(jack_output_change(0, 1, 0, 0, 0) == JACK_STAYS);
+    /* plugged in while Bluetooth is connected but doesn't play (it already gave way): nothing to take */
+    CHECK(jack_output_change(0, 1, 0, 1, 0) == JACK_STAYS);
+    /* unplugged while Bluetooth plays (the wired ones were in from before it connected): it keeps playing */
+    CHECK(jack_output_change(1, 0, 1, 1, 0) == JACK_STAYS);
+    /* a USB DAC or USB DAC mode keeps the sound whatever the jack does */
+    CHECK(jack_output_change(0, 1, 1, 1, 1) == JACK_STAYS);
+    CHECK(jack_output_change(1, 0, 0, 1, 1) == JACK_STAYS);
+    /* the line-out jack changing (the headphone jack as it was) moves nothing */
+    CHECK(jack_output_change(0, 0, 1, 1, 0) == JACK_STAYS);
+    CHECK(jack_output_change(1, 1, 0, 1, 0) == JACK_STAYS);
+}
+
 int main(void)
 {
     test_bt_step();
+    test_jack_output();
     const int MIN = 0, MAX = 255, SAFE = 175;
     /* a level saved by the volume keys is the one, loud or not */
     CHECK(hp_start_level(1, 200, 255, MIN, MAX, SAFE) == 200);

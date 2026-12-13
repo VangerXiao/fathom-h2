@@ -8,6 +8,7 @@
  * song is.
  */
 #include "ui/ui_internal.h"
+#include "audio/wave.h"
 
 #include <math.h>
 
@@ -45,10 +46,20 @@ static int radius_of(const layout_elem_t *e) { return lay_radius(e->radius); }
 
 static uint32_t rgb(layout_color_t c) { return layout_rgb(c, T()); }
 
-/* a pixel's three colours apart (r 5 bits, g 6, b 5), and together again */
-#define R5(p) ((p) >> 11)
-#define G6(p) (((p) >> 5) & 63)
-#define B5(p) ((p) & 31)
+/* An element's colour (its `color`) in the states that hold */
+static uint32_t ink_in(const layout_elem_t *e, layout_flags_t flags) { return rgb(layout_color_in(e, LP_COLOR, flags, e->color)); }
+
+/* ...and its ground: a state's `bg`, else its own. 1 and the colour in *c, or 0: it has none now. */
+static int bg_in(const layout_elem_t *e, layout_flags_t flags, uint32_t *c)
+{
+    const layout_state_t *st = layout_state(e, LP_BG, flags);
+    if (!st && !e->bg.set) return 0;
+    *c = rgb(st ? st->color : e->bg);
+    return 1;
+}
+
+/* A layout's opacity, 0 to 100, as LVGL's 0 to 255 */
+static inline lv_opa_t opa_pct(int pct) { return (lv_opa_t)(255 * pct / 100); }
 
 /* A fill of an element's that runs to `to` (not set: one colour), as its gradient says */
 static void grad(lv_obj_t *o, layout_color_t to, int horizontal) { fill_to(o, to.set, to.set ? rgb(to) : 0, horizontal); }
@@ -97,6 +108,29 @@ static lv_obj_t *image(lv_obj_t *parent, const lv_image_dsc_t *src)
     return o;
 }
 
+/* An element's box in parent, at x, y and w x h: its ground (bg, running to bg_to if it says), its
+ * corners and its border */
+static lv_obj_t *box_make(lv_obj_t *parent, const layout_elem_t *e, int x, int y, int w, int h)
+{
+    lv_obj_t *o = box(parent, x, y, w, h);
+    if (e->bg.set) fill(o, rgb(e->bg));
+    grad(o, e->bg_to, e->grad_h);
+    lv_obj_set_style_radius(o, radius_of(e), 0);
+    border_make(o, e);
+    return o;
+}
+
+/* A picture's file in the states that hold ("file.paused = ..."), put in o if it isn't what o shows
+ * (*file: its picture as drawn, a place in the pool; 0 when the one asked for can't be had) */
+static void state_picture(lv_obj_t *o, const layout_t *l, const layout_elem_t *e, layout_flags_t flags, uint16_t *file)
+{
+    uint16_t at = (uint16_t)layout_v_in(e, LP_FILE, flags, e->file);
+    if (at == *file) return;
+    const lv_image_dsc_t *src = lay_picture(l, at);
+    if (src) lv_image_set_src(o, src);
+    *file = src ? at : 0;
+}
+
 /* Where a part was put, for what is placed by it and for lay_update */
 static void part_at(lay_part_t *p, int x, int y, int w, int h)
 {
@@ -109,8 +143,15 @@ static void part_at(lay_part_t *p, int x, int y, int w, int h)
 /* The music's level an element shows (LSRC_LEVEL...: a bar's, a dial's, a strip's), or -1: none */
 static int level_src(const layout_elem_t *e)
 {
-    int s = e->kind == LK_IMAGE ? e->follow - 1 : e->kind == LK_PROGRESS || e->kind == LK_DIAL ? e->source : -1;
+    int s = layout_source(e);
     return s >= LSRC_LEVEL ? s : -1;
+}
+
+/* Seeking in the song with the wheel: what shows the song's place (a bar's marker, a dial's hand) goes
+ * by where <Play> would jump to, val->marker (max: the source's, source_at's) */
+static int seeking(const layout_elem_t *e, const lay_values_t *val, int max)
+{
+    return e->source == LSRC_POSITION && val->marker >= 0 && max > 0;
 }
 
 /* A value a bar or a dial shows (LSRC_*), at no less than none and no more than all of it: its max */
@@ -393,6 +434,150 @@ static void bar_done(lay_part_t *p, const layout_elem_t *e, int d)
     if (p->done) lv_obj_set_pos(p->done, -x, -y);
 }
 
+/* n bars, gap apart, in the w px from x: each one's width (not under `least`, where that is said: 0,
+ * as it comes), and in *x0 where the first starts (what's left over: either side) */
+static int bars_fit(int x, int w, int n, int gap, int least, int *x0)
+{
+    int bw = (w - (n - 1) * gap) / n;
+    if (least && bw < least) bw = least;
+    *x0 = x + (w - (bw * n + gap * (n - 1))) / 2;
+    return bw;
+}
+
+/* The ms since what moves with the music was last moved (*last: when, kept here): 40 the first time,
+ * and 250 at most (after a pause: not all of a fall at once) */
+static int32_t frame_dt(uint32_t *last, uint32_t ms)
+{
+    int32_t dt = *last && ms > *last ? (int32_t)(ms - *last) : 40;   /* ms */
+    if (dt > 250) dt = 250;
+    *last = ms;
+    return dt;
+}
+
+/* A peak over a level lv: up with it at once; held `hold` ms (since *pk_at), then down by `fall` a
+ * time, to the level at the lowest. In the caller's units: a meter's bars and a level bar's differ. */
+static void peak_step(int32_t *pk, uint32_t *pk_at, int32_t lv, uint32_t ms, uint32_t hold, int32_t fall)
+{
+    if (lv >= *pk) { *pk = lv; *pk_at = ms; }
+    else if (ms - *pk_at > hold) { *pk -= fall; if (*pk < lv) *pk = lv; }
+}
+
+static void *look_make(lv_obj_t *o, size_t size, lv_event_cb_t draw);
+
+/* ---------- a progress bar as the song's waveform (style = wave) ----------
+ * Bars across it, each as tall as the song is loud there (audio/wave.h's
+ * levels, the loudest of those a bar stands for), about the bar's middle
+ * line; those the song has passed in color, the rest in bg, the one it is
+ * in cut where it has got to. Until the waveform is known (a song's first
+ * seconds, the radio) a line of dots. One object that draws them all: the
+ * columns the place has moved over drawn again when it moves a pixel, all of
+ * it when the colours change or the waveform does.
+ *
+ * A bar's height is not its level as measured but that to the power 1.5
+ * (wave_shown): most music is loud nearly all the way through, three bars in
+ * four over half the height on the owner's library, and as measured a song
+ * is a block with a ragged edge. This way its quiet and loud parts show. */
+typedef struct {
+    const layout_elem_t *e;
+    lv_color_t done, rest;
+    uint8_t lv[LAYOUT_WAVE_BARS_MAX];   /* each bar's level, 0..255 */
+    uint8_t n;                          /* bars */
+    uint8_t known;                      /* the song's waveform is in lv (0: dots) */
+    unsigned seq;                       /* the waveform's, as drawn */
+    int cut;                            /* px played, from its left */
+} wave_look_t;
+
+#define WAVE_DOT 2                      /* a bar's height at silence, and every bar's while nothing is known */
+
+/* A level as it is shown: (level / 255) to the power 1.5, of 255 */
+static uint8_t wave_shown(uint8_t level)
+{
+    static uint8_t curve[256];
+    if (!curve[255])
+        for (int v = 0; v < 256; v++) curve[v] = (uint8_t)(pow(v / 255.0, 1.5) * 255.0 + 0.5);
+    return curve[level];
+}
+
+static void wave_draw(lv_event_t *ev)
+{
+    lv_obj_t *o = lv_event_get_current_target_obj(ev);
+    wave_look_t *m = lv_obj_get_user_data(o);
+    if (!m || !m->n) return;
+    const layout_elem_t *e = m->e;
+    lv_layer_t *layer = lv_event_get_layer(ev);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    int w = lv_area_get_width(&a), h = lv_area_get_height(&a), n = m->n, gap = e->gap;
+    int x0, bw = bars_fit(a.x1, w, n, gap, 1, &x0);
+    int low = h < WAVE_DOT ? h : WAVE_DOT, cut = a.x1 + m->cut;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_opa = lv_obj_get_style_opa_recursive(o, LV_PART_MAIN);
+    d.radius = bw >= 4 ? lay_radius(e->radius) : 0;        /* (thin bars: square, a fill each) */
+    for (int b = 0; b < n; b++) {
+        int tall = m->known ? low + (h - low) * m->lv[b] / 255 : low;
+        if ((h - tall) & 1) tall += tall < h ? 1 : -1;     /* (as much above its middle as below) */
+        lv_area_t r = {x0 + b * (bw + gap), a.y1 + (h - tall) / 2, x0 + b * (bw + gap) + bw - 1, a.y1 + (h - tall) / 2 + tall - 1};
+        if (r.x2 < cut || r.x1 >= cut) {                   /* passed, or still to come */
+            d.bg_color = r.x2 < cut ? m->done : m->rest;
+            lv_draw_rect(layer, &d, &r);
+        } else {                                           /* the bar the song is in: cut where it has got to */
+            lv_area_t l = r;
+            l.x2 = cut - 1;
+            r.x1 = cut;
+            d.bg_color = m->done;
+            lv_draw_rect(layer, &d, &l);
+            d.bg_color = m->rest;
+            lv_draw_rect(layer, &d, &r);
+        }
+    }
+}
+
+/* o made a wave of e's, w px across: 1, or 0 (no room for its look: a plain bar then) */
+static int wave_make(lv_obj_t *o, const layout_elem_t *e, int w)
+{
+    wave_look_t *m = look_make(o, sizeof *m, wave_draw);
+    if (!m) return 0;
+    m->e = e;
+    m->n = (uint8_t)layout_wave_bars(e->bars, e->gap, w);
+    m->done = C(rgb(e->color));
+    m->rest = C(rgb(e->bg));
+    return 1;
+}
+
+/* A wave where the song has got to (at of max), in its colours and with the
+ * waveform there is now: drawn again only if one of them changed */
+static void update_wave(lay_part_t *p, const lay_values_t *val, int at, int max, uint32_t ink, uint32_t track)
+{
+    wave_look_t *m = lv_obj_get_user_data(p->obj);
+    if (!m) return;
+    int cut = max > 0 ? (int)((int64_t)p->w * at / max) : 0, known = val->wave != NULL;
+    if (cut > p->w) cut = p->w;
+    lv_color_t done = C(ink), rest = C(track);
+    int all = !lv_color_eq(done, m->done) || !lv_color_eq(rest, m->rest), was = m->cut;
+    if (known != m->known || (known && val->wave_seq != m->seq)) {
+        m->known = (uint8_t)known;
+        m->seq = val->wave_seq;
+        if (known) {
+            wave_resample(val->wave, m->lv, m->n);
+            for (int i = 0; i < m->n; i++) m->lv[i] = wave_shown(m->lv[i]);
+        }
+        all = 1;
+    }
+    if (!all && cut == was) return;
+    m->cut = cut;
+    m->done = done;
+    m->rest = rest;
+    if (all) { lv_obj_invalidate(p->obj); return; }
+    /* the place alone moved: the columns between where it was and where it is change colour */
+    lv_area_t a;
+    lv_obj_get_coords(p->obj, &a);
+    int x1 = a.x1 + (cut < was ? cut : was), x2 = a.x1 + (cut < was ? was : cut) - 1;
+    a.x1 = x1;
+    a.x2 = x2;
+    lv_obj_invalidate_area(p->obj, &a);
+}
+
 static void build_progress(lay_view_t *v, const layout_elem_t *e, lay_part_t *p)
 {
     if (e->style == LSTYLE_TEXT) { build_progress_text(v, e, p); return; }
@@ -403,23 +588,27 @@ static void build_progress(lay_view_t *v, const layout_elem_t *e, lay_part_t *p)
     /* (a bar of pictures is one bar, whatever the theme's progress) */
     p->segments = e->style == LSTYLE_SEGMENTS || (e->style == LSTYLE_THEME && T()->progress_segments && !e->bar_image && !e->bar_bg);
     p->obj = box(v->parent, x, y, w, h);
-    if (track) {                                           /* (its track a picture, whole, under the part done) */
+    p->wave = e->style == LSTYLE_WAVE && wave_make(p->obj, e, w);
+    if (p->wave) ;                                         /* (the song's waveform: obj draws its bars itself) */
+    else if (track) {                                      /* (its track a picture, whole, under the part done) */
         lv_obj_set_pos(image(p->obj, track), 0, 0);
         p->bg_pic = 1;
     } else {
         fill(p->obj, rgb(e->bg));
         grad(p->obj, e->bg_to, e->grad_h);                 /* (the track, and the part done: each its own run) */
     }
-    p->fill = box(p->obj, 0, 0, 0, 0);                     /* (children are cut at their parent's edges: the picture too) */
-    if (done) p->done = image(p->fill, done);
-    else {
-        fill(p->fill, rgb(e->color));
-        grad(p->fill, e->color_to, e->grad_h);
+    if (!p->wave) {
+        p->fill = box(p->obj, 0, 0, 0, 0);                 /* (children are cut at their parent's edges: the picture too) */
+        if (done) p->done = image(p->fill, done);
+        else {
+            fill(p->fill, rgb(e->color));
+            grad(p->fill, e->color_to, e->grad_h);
+        }
+        bar_done(p, e, 0);
+        lv_obj_set_style_radius(p->obj, radius_of(e), 0);  /* (theme, pill or px; square unless corners are round) */
+        lv_obj_set_style_radius(p->fill, radius_of(e), 0);
+        border_make(p->obj, e);                            /* (over the bar and what is done of it) */
     }
-    bar_done(p, e, 0);
-    lv_obj_set_style_radius(p->obj, radius_of(e), 0);      /* (theme, pill or px; square unless corners are round) */
-    lv_obj_set_style_radius(p->fill, radius_of(e), 0);
-    border_make(p->obj, e);                                /* (over the bar and what is done of it) */
     show(p->obj, !p->segments);
     /* as segments: a pixel taller each way than the bar they stand for (wider, up or down), the first
      * at the end it fills from */
@@ -514,15 +703,32 @@ typedef struct {
     lv_color_t ink;
 } dial_look_t;
 
-/* A dot's square with the hand at an angle (the dot inside the dial's square, which is where it is now) */
-static void dial_dot(const lv_obj_t *o, const layout_elem_t *e, int tenths, lv_area_t *dot)
+/* A dial's square, which is where it is now (its size and its middle), and the way its hand points
+ * at an angle (sx, sy: a pixel along it). Soft floats on the H2, a few: once for a hand placed. */
+typedef struct { float size, cx, cy, sx, sy; } dial_hand_t;
+
+static dial_hand_t dial_hand(const lv_obj_t *o, int tenths)
 {
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     float size = (float)lv_area_get_width(&a), cx = (float)a.x1 + size / 2.0f, cy = (float)a.y1 + size / 2.0f;
-    float rad = (float)tenths * (float)M_PI / 1800.0f, sx = sinf(rad), sy = -cosf(rad), r = size / 2.0f - (float)e->dot / 2.0f;
-    int x = (int)lroundf(cx + sx * r - (float)e->dot / 2.0f), y = (int)lroundf(cy + sy * r - (float)e->dot / 2.0f);
+    float rad = (float)tenths * (float)M_PI / 1800.0f, sx = sinf(rad), sy = -cosf(rad);
+    return (dial_hand_t){size, cx, cy, sx, sy};
+}
+
+/* A dot's square with the hand there (the dot inside the dial's square) */
+static void dial_dot(const layout_elem_t *e, const dial_hand_t *g, lv_area_t *dot)
+{
+    float r = g->size / 2.0f - (float)e->dot / 2.0f;
+    int x = (int)lroundf(g->cx + g->sx * r - (float)e->dot / 2.0f), y = (int)lroundf(g->cy + g->sy * r - (float)e->dot / 2.0f);
     *dot = (lv_area_t){x, y, x + e->dot - 1, y + e->dot - 1};
+}
+
+/* ...with the hand at an angle, for what is drawn again when it moves */
+static void dial_dot_at(const lv_obj_t *o, const layout_elem_t *e, int tenths, lv_area_t *dot)
+{
+    const dial_hand_t g = dial_hand(o, tenths);
+    dial_dot(e, &g, dot);
 }
 
 static void dial_draw(lv_event_t *ev)
@@ -531,10 +737,7 @@ static void dial_draw(lv_event_t *ev)
     const dial_look_t *d = lv_obj_get_user_data(o);
     if (!d) return;
     const layout_elem_t *e = d->e;
-    lv_area_t a;
-    lv_obj_get_coords(o, &a);
-    float size = (float)lv_area_get_width(&a), cx = (float)a.x1 + size / 2.0f, cy = (float)a.y1 + size / 2.0f;
-    float rad = (float)d->tenths * (float)M_PI / 1800.0f, sx = sinf(rad), sy = -cosf(rad);   /* (once a move: soft floats, a few) */
+    const dial_hand_t g = dial_hand(o, d->tenths);   /* (once a move: soft floats, a few) */
     lv_opa_t opa = lv_obj_get_style_opa_recursive(o, LV_PART_MAIN);
     if (e->hand == LHAND_NEEDLE) {
         lv_draw_line_dsc_t l;
@@ -543,13 +746,13 @@ static void dial_draw(lv_event_t *ev)
         l.width = e->dot;
         l.opa = opa;
         l.round_start = l.round_end = 1;
-        float r0 = (float)e->inner, r1 = size / 2.0f - (float)e->dot / 2.0f;
-        l.p1.x = (lv_value_precise_t)(cx + sx * r0); l.p1.y = (lv_value_precise_t)(cy + sy * r0);
-        l.p2.x = (lv_value_precise_t)(cx + sx * r1); l.p2.y = (lv_value_precise_t)(cy + sy * r1);
+        float r0 = (float)e->inner, r1 = g.size / 2.0f - (float)e->dot / 2.0f;
+        l.p1.x = (lv_value_precise_t)(g.cx + g.sx * r0); l.p1.y = (lv_value_precise_t)(g.cy + g.sy * r0);
+        l.p2.x = (lv_value_precise_t)(g.cx + g.sx * r1); l.p2.y = (lv_value_precise_t)(g.cy + g.sy * r1);
         lv_draw_line(lv_event_get_layer(ev), &l);
     } else {
         lv_area_t dot;
-        dial_dot(o, e, d->tenths, &dot);
+        dial_dot(e, &g, &dot);
         lv_draw_rect_dsc_t r2;
         lv_draw_rect_dsc_init(&r2);
         r2.bg_color = d->ink;
@@ -612,7 +815,7 @@ static void meter_draw(lv_event_t *ev)
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     int w = lv_area_get_width(&a), n = e->bars, gap = e->gap;
-    int bw = (w - (n - 1) * gap) / n, x0 = a.x1 + (w - (bw * n + gap * (n - 1))) / 2;   /* (what's left over: either side) */
+    int x0, bw = bars_fit(a.x1, w, n, gap, 0, &x0);
     int segs = e->segments, sh = segs ? (lv_area_get_height(&a) - (segs - 1)) / segs : 0;   /* (segments from the foot up; what's left: above) */
     lv_draw_rect_dsc_t d;
     lv_draw_rect_dsc_init(&d);
@@ -672,10 +875,10 @@ static void meter_colours(lv_obj_t *o, const layout_elem_t *e, layout_flags_t fl
 {
     meter_look_t *m = lv_obj_get_user_data(o);
     if (!m) return;
-    lv_color_t on = C(rgb(layout_color_in(e, LP_COLOR, flags, e->color)));
-    const layout_state_t *st = layout_state(e, LP_BG, flags);
-    int has_off = st ? 1 : e->bg.set;
-    lv_color_t off = has_off ? C(rgb(st ? st->color : e->bg)) : m->off;
+    lv_color_t on = C(ink_in(e, flags));
+    uint32_t bg = 0;
+    int has_off = bg_in(e, flags, &bg);
+    lv_color_t off = has_off ? C(bg) : m->off;
     if (lv_color_eq(on, m->on) && has_off == m->has_off && (!has_off || lv_color_eq(off, m->off))) return;
     m->on = on;
     m->off = off;
@@ -697,9 +900,7 @@ int lay_meter_level(const lay_view_t *v)
 int lay_meter(lay_view_t *v, const uint8_t *bands, int n_bands, uint32_t ms)
 {
     if (!v->l || !v->n_meter) return 0;
-    int32_t dt = v->meter_ms && ms > v->meter_ms ? (int32_t)(ms - v->meter_ms) : 40;   /* ms */
-    if (dt > 250) dt = 250;
-    v->meter_ms = ms;
+    int32_t dt = frame_dt(&v->meter_ms, ms);
     int32_t fall = METER_FALL * 256 * dt / 1000, pk_fall = METER_PEAK_FALL * 256 * dt / 1000;
     int busy = 0;
     for (int i = 0; i < v->l->n; i++) {
@@ -717,11 +918,9 @@ int lay_meter(lay_view_t *v, const uint8_t *bands, int n_bands, uint32_t ms)
             int32_t lv = want >= m->lv[b] ? want : m->lv[b] - fall;   /* up at once, down slowly */
             if (lv < want) lv = want;
             if (lv < 0) lv = 0;
+            peak_step(&m->pk[b], &m->pk_at[b], lv, ms, METER_PEAK_MS, pk_fall);
             int32_t pk = m->pk[b];
-            if (lv >= pk) { pk = lv; m->pk_at[b] = ms; }
-            else if (ms - m->pk_at[b] > METER_PEAK_MS) { pk -= pk_fall; if (pk < lv) pk = lv; }
             m->lv[b] = lv;
-            m->pk[b] = pk;
             busy |= lv > 0 || (e->peak && pk > 0);
             /* the cells drawn: a segment's peak above the lit ones, a solid bar's 2 px over it */
             int lit = meter_cells(lv, cells), p = e->peak ? meter_cells(pk, cells) : 0;
@@ -742,11 +941,7 @@ static void build_box(lay_view_t *v, const layout_elem_t *e, lay_part_t *p)
     int x, y, w, h;
     layout_place(e, v->W, v->H, 0, 0, &x, &y, &w, &h);
     if (e->below >= 0) y = below_top(v, e);
-    p->obj = box(v->parent, x, y, w, h);
-    if (e->bg.set) fill(p->obj, rgb(e->bg));
-    grad(p->obj, e->bg_to, e->grad_h);
-    lv_obj_set_style_radius(p->obj, radius_of(e), 0);
-    border_make(p->obj, e);
+    p->obj = box_make(v->parent, e, x, y, w, h);
     part_at(p, x, y, w, h);
 }
 
@@ -816,106 +1011,13 @@ static void build_backdrop(lay_view_t *v, const layout_elem_t *e, lay_part_t *p)
 {
     int x, y, w, h;
     layout_place(e, v->W, v->H, 0, 0, &x, &y, &w, &h);
-    p->obj = box(v->parent, x, y, w, h);
-    if (e->bg.set) fill(p->obj, rgb(e->bg));
-    lv_obj_set_style_radius(p->obj, radius_of(e), 0);
+    p->obj = box_make(v->parent, e, x, y, w, h);   /* (it has no bg_to and no border: its bg and corners alone) */
     v->bd_img = image(p->obj, NULL);
     lv_obj_set_pos(v->bd_img, 0, 0);
     lv_obj_set_style_radius(v->bd_img, radius_of(e), 0);   /* (its corners cut as its box's) */
     show(v->bd_img, 0);                                     /* (until it has pixels, and a cover shows) */
     v->bd = e;
     part_at(p, x, y, w, h);
-}
-
-/* Fathom draws a backdrop on a grid of BD_CELL px squares: the cover cropped to the box's shape
- * and averaged into it, darkened, blurred there (a box blur of `blur` squares, twice), and
- * smoothed back up to the box's pixels with an ordered dither (no bands in 16-bit colour) */
-#define BD_CELL 4
-_Static_assert(BD_CELL == 4, "lay_backdrop's smoothing counts in 8ths of a square: 2 per pixel");
-
-/* One line of a channel blurred: each value the average of those r either side of it (the
- * line's ends repeated past them), step apart in v; tmp holds the line */
-static void bd_blur_line(uint16_t *v, int n, int step, int r, uint16_t *tmp)
-{
-    for (int i = 0; i < n; i++) tmp[i] = v[i * step];
-    int sum = 0;
-    for (int j = -r; j <= r; j++) sum += tmp[j < 0 ? 0 : j >= n ? n - 1 : j];
-    for (int i = 0; i < n; i++) {
-        v[i * step] = (uint16_t)((sum + r) / (2 * r + 1));
-        int in = i + r + 1, out = i - r;
-        sum += tmp[in >= n ? n - 1 : in] - tmp[out < 0 ? 0 : out];
-    }
-}
-
-void lay_backdrop(lay_view_t *v, const uint16_t *art, int n)
-{
-    if (!v->bd) return;
-    const lay_part_t *p = &v->part[v->bd - v->l->el];
-    int w = p->w, h = p->h;
-    if (w < 1 || h < 1) return;
-    if (!v->bd_px) {
-        v->bd_px = malloc((size_t)w * h * 2);
-        if (!v->bd_px) return;                 /* (no room: its bg alone) */
-    }
-    int gw = (w + BD_CELL - 1) / BD_CELL, gh = (h + BD_CELL - 1) / BD_CELL;
-    uint16_t *g = malloc((size_t)gw * gh * 3 * 2 + (size_t)(gw > gh ? gw : gh) * 2);   /* r, g, b planes (0..255), a line */
-    if (!g) return;
-    uint16_t *tmp = g + (size_t)gw * gh * 3;
-    /* the part of the cover the box shows: all of its longer side, centred */
-    int m = w > h ? w : h, cw = n * w / m, ch = n * h / m, ox = (n - cw) / 2, oy = (n - ch) / 2;
-    int keep = 100 - v->bd->dim;
-    for (int gy = 0; gy < gh; gy++) {
-        int y0 = oy + gy * BD_CELL * ch / h, y1 = oy + (gy + 1) * BD_CELL * ch / h;
-        if (y1 > oy + ch) y1 = oy + ch;
-        if (y1 <= y0) y1 = y0 + 1;
-        if (y0 >= n) y0 = n - 1, y1 = n;
-        for (int gx = 0; gx < gw; gx++) {
-            int x0 = ox + gx * BD_CELL * cw / w, x1 = ox + (gx + 1) * BD_CELL * cw / w;
-            if (x1 > ox + cw) x1 = ox + cw;
-            if (x1 <= x0) x1 = x0 + 1;
-            if (x0 >= n) x0 = n - 1, x1 = n;
-            unsigned r = 0, gg = 0, b = 0, c = (unsigned)((y1 - y0) * (x1 - x0));
-            for (int sy = y0; sy < y1; sy++)
-                for (int sx = x0; sx < x1; sx++) {
-                    uint16_t q = art[sy * n + sx];
-                    r += R5(q) * 255 / 31; gg += G6(q) * 255 / 63; b += B5(q) * 255 / 31;
-                }
-            int at = gy * gw + gx;
-            g[at] = (uint16_t)(r * keep / (c * 100));
-            g[gw * gh + at] = (uint16_t)(gg * keep / (c * 100));
-            g[2 * gw * gh + at] = (uint16_t)(b * keep / (c * 100));
-        }
-    }
-    for (int k = 0; k < 3; k++) {              /* blurred: across, down, twice (near enough a Gaussian's softness) */
-        uint16_t *pl = g + (size_t)k * gw * gh;
-        for (int pass = 0; pass < 2; pass++) {
-            for (int y = 0; y < gh; y++) bd_blur_line(pl + y * gw, gw, 1, v->bd->blur, tmp);
-            for (int x = 0; x < gw; x++) bd_blur_line(pl + x, gh, gw, v->bd->blur, tmp);
-        }
-    }
-    /* up to the box's pixels: each between the four squares' middles around it (in 8ths of a square),
-     * in 64ths of a level, then cut to 5 and 6 bits at a 4 x 4 pattern of thresholds */
-    static const uint8_t BAYER[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
-    for (int y = 0; y < h; y++) {
-        int fy = 2 * y - (BD_CELL - 1), y0 = fy < 0 ? 0 : fy / 8, wy = fy < 0 ? 0 : fy & 7, y1 = y0 + 1 < gh ? y0 + 1 : y0;
-        for (int x = 0; x < w; x++) {
-            int fx = 2 * x - (BD_CELL - 1), x0 = fx < 0 ? 0 : fx / 8, wx = fx < 0 ? 0 : fx & 7, x1 = x0 + 1 < gw ? x0 + 1 : x0;
-            int d = BAYER[(y & 3) * 4 + (x & 3)];
-            unsigned c[3];
-            for (int k = 0; k < 3; k++) {
-                const uint16_t *pl = g + (size_t)k * gw * gh;
-                c[k] = (unsigned)((pl[y0 * gw + x0] * (8 - wx) + pl[y0 * gw + x1] * wx) * (8 - wy) +
-                                  (pl[y1 * gw + x0] * (8 - wx) + pl[y1 * gw + x1] * wx) * wy);   /* (0..255 * 64) */
-            }
-            unsigned r = (c[0] + d * 32 + 16) / 512, gg = (c[1] + d * 16 + 8) / 256, b = (c[2] + d * 32 + 16) / 512;
-            v->bd_px[y * w + x] = (uint16_t)((r > 31 ? 31 : r) << 11 | (gg > 63 ? 63 : gg) << 5 | (b > 31 ? 31 : b));
-        }
-    }
-    free(g);
-    image_dsc(&v->bd_dsc, LV_COLOR_FORMAT_RGB565, w, h, v->bd_px, (size_t)w * h * 2);
-    lv_image_cache_drop(&v->bd_dsc);           /* (same descriptor, new pixels) */
-    if (lv_image_get_src(v->bd_img) != &v->bd_dsc) lv_image_set_src(v->bd_img, &v->bd_dsc);
-    else lv_obj_invalidate(v->bd_img);
 }
 
 void lay_build(lay_view_t *v, lv_obj_t *parent, const layout_t *l)
@@ -986,7 +1088,6 @@ lv_obj_t *lay_text(const lay_view_t *v, const char *tmpl)
         if (v->l->el[i].kind == LK_TEXT && v->part[i].obj && !strcmp(layout_str(v->l, v->l->el[i].text), tmpl)) return v->part[i].obj;
     return NULL;
 }
-int lay_has_cover(const lay_view_t *v) { return v->has_cover; }
 
 /* Where a text's letters are across the screen now: from *a to *b */
 static void text_span(const lay_view_t *v, int i, int *a, int *b)
@@ -1151,7 +1252,7 @@ static void update_places(lay_view_t *v, const lay_values_t *val, unsigned char 
 static void update_progress_text(lay_part_t *p, const layout_elem_t *e, const lay_values_t *val, int on, int at, int max,
                                  uint32_t ink, uint32_t track, int opa_new, uint8_t opa)
 {
-    int mark = on && e->marker && e->source == LSRC_POSITION && val->marker >= 0 && max > 0;
+    int mark = on && e->marker && seeking(e, val, max);
     int lit = max > 0 ? (int)((int64_t)p->cells * (mark ? val->marker : at) / max) : 0;
     if (lit > p->cells) lit = p->cells;
     if (mark) ink = rgb(e->marker_color);
@@ -1172,7 +1273,7 @@ static void update_progress_text(lay_part_t *p, const layout_elem_t *e, const la
     set_text_color(p->obj, C(ink));
     set_text_color(p->rest, C(track));
     if (opa_new) {
-        lv_opa_t lopa = (lv_opa_t)(255 * opa / 100);
+        lv_opa_t lopa = opa_pct(opa);
         lv_obj_set_style_opa(p->obj, lopa, 0);
         lv_obj_set_style_opa(p->rest, lopa, 0);
         p->opa = opa;
@@ -1186,17 +1287,18 @@ static void update_progress_text(lay_part_t *p, const layout_elem_t *e, const la
 static int update_progress(lay_part_t *p, const layout_elem_t *e, const lay_values_t *val, int on)
 {
     int at, max = source_at(val, e->source, &at);
-    uint32_t ink = rgb(layout_color_in(e, LP_COLOR, val->flags, e->color));
+    uint32_t ink = ink_in(e, val->flags);
     uint32_t track = rgb(layout_color_in(e, LP_BG, val->flags, e->bg));   /* (its track, or the segments not lit) */
     /* opacity: the segments, the knob and the marker are beside the bar, not in it */
     uint8_t opa = (uint8_t)layout_v_in(e, LP_OPACITY, val->flags, e->opacity);
     int opa_new = opa != p->opa;
-    lv_opa_t lopa = (lv_opa_t)(255 * opa / 100);
+    lv_opa_t lopa = opa_pct(opa);
     if (p->rest) {
         update_progress_text(p, e, val, on, at, max, ink, track, opa_new, opa);
         return 1;
     }
-    if (p->segments) {
+    if (p->wave) update_wave(p, val, at, max, ink, track);
+    else if (p->segments) {
         int lit = max > 0 ? e->segments * at / max : 0, n = e->segments;
         /* (a gradient: across, each segment in the colour at its place; down, each runs top to bottom) */
         uint32_t ink_to = e->color_to.set ? rgb(e->color_to) : ink, track_to = e->bg_to.set ? rgb(e->bg_to) : track;
@@ -1258,7 +1360,7 @@ static int update_progress(lay_part_t *p, const layout_elem_t *e, const lay_valu
         }
         return p->segments;
     }
-    int mark = on && e->marker && e->source == LSRC_POSITION && val->marker >= 0 && max > 0;
+    int mark = on && e->marker && seeking(e, val, max);
     show(p->marker, mark);
     if (mark) {
         int mx, my, d = bar_len(p, e) * val->marker / max;
@@ -1282,18 +1384,18 @@ static void update_dial(lay_part_t *p, const layout_elem_t *e, const lay_values_
     dial_look_t *d = lv_obj_get_user_data(p->obj);
     int at, max = source_at(val, e->source, &at);
     /* (seeking: the song's place is the marker's, as the times are and a bar's marker is) */
-    if (e->source == LSRC_POSITION && val->marker >= 0 && max > 0) at = val->marker > max ? max : val->marker;
-    lv_color_t ink = C(rgb(layout_color_in(e, LP_COLOR, val->flags, e->color)));
+    if (seeking(e, val, max)) at = val->marker > max ? max : val->marker;
+    lv_color_t ink = C(ink_in(e, val->flags));
     int tenths = e->from * 10 + (max > 0 ? (int)((int64_t)(e->to - e->from) * 10 * at / max) : 0);
     if (d && (tenths != d->tenths || !lv_color_eq(ink, d->ink))) {   /* (moved: drawn again; not, not) */
         /* a dot that only moved: where it was and where it is, not the whole square (a dial about
          * a cover had the cover drawn again with every second of the song) */
         int moved = e->hand != LHAND_NEEDLE && lv_color_eq(ink, d->ink);
         lv_area_t dot;
-        if (moved) { dial_dot(p->obj, e, d->tenths, &dot); lv_obj_invalidate_area(p->obj, &dot); }
+        if (moved) { dial_dot_at(p->obj, e, d->tenths, &dot); lv_obj_invalidate_area(p->obj, &dot); }
         d->tenths = tenths;
         d->ink = ink;
-        if (moved) { dial_dot(p->obj, e, tenths, &dot); lv_obj_invalidate_area(p->obj, &dot); }
+        if (moved) { dial_dot_at(p->obj, e, tenths, &dot); lv_obj_invalidate_area(p->obj, &dot); }
         else lv_obj_invalidate(p->obj);
     }
 }
@@ -1303,12 +1405,7 @@ static void update_dial(lay_part_t *p, const layout_elem_t *e, const lay_values_
 static int update_image(const layout_t *l, lay_part_t *p, const layout_elem_t *e, const lay_values_t *val)
 {
     image_ink(p, layout_color_in(e, LP_COLOR, val->flags, e->color));   /* (`color.paused`: it stayed as built) */
-    uint16_t at = (uint16_t)layout_v_in(e, LP_FILE, val->flags, e->file);
-    if (at != p->file) {
-        const lv_image_dsc_t *src = lay_picture(l, at);
-        if (src) lv_image_set_src(p->strip ? p->strip : p->obj, src);
-        p->file = src ? at : 0;
-    }
+    state_picture(p->strip ? p->strip : p->obj, l, e, val->flags, &p->file);
     if (p->strip && e->follow && e->steps) {   /* a row for the value, its frames turning (lay_animate) */
         int r = layout_follow_frame(e->steps, val->num[e->follow - 1], val->max[e->follow - 1]);
         if (r != p->step) {
@@ -1340,7 +1437,7 @@ void lay_update(lay_view_t *v, const lay_values_t *val)
         int dx, dy;
         layout_shift(e, val->flags, &dx, &dy);
         if (dx != p->dx || dy != p->dy) shift_part(p, e, dx, dy);   /* (moved only when its state changes) */
-        if (e->kind == LK_TEXT && on[i]) set_text_color(p->obj, C(rgb(layout_color_in(e, LP_COLOR, val->flags, e->color))));
+        if (e->kind == LK_TEXT && on[i]) set_text_color(p->obj, C(ink_in(e, val->flags)));
         else if (e->kind == LK_PROGRESS && update_progress(p, e, val, on[i])) continue;
         else if (e->kind == LK_METER) meter_colours(p->obj, e, val->flags);   /* (its states', the cover's: drawn again if they changed) */
         else if (e->kind == LK_DIAL) update_dial(p, e, val);
@@ -1349,9 +1446,9 @@ void lay_update(lay_view_t *v, const lay_values_t *val)
         else if (e->kind == LK_BACKDROP && v->bd == e)   /* (the cover blurred while the cover shows; else its bg) */
             show(v->bd_img, v->bd_px && (val->flags & LAYOUT_BIT(LF_cover)));
         if (e->kind == LK_BOX || e->kind == LK_TEXT || e->kind == LK_BACKDROP) {
-            const layout_state_t *st = layout_state(e, LP_BG, val->flags);
-            if (st || e->bg.set) {
-                fill(p->obj, rgb(st ? st->color : e->bg));
+            uint32_t bg = 0;
+            if (bg_in(e, val->flags, &bg)) {
+                fill(p->obj, bg);
                 if (e->bg_to.set) grad(p->obj, e->bg_to, e->grad_h);   /* (the cover's colours: they change) */
             } else if (lv_obj_get_style_bg_opa(p->obj, 0) != LV_OPA_TRANSP)
                 lv_obj_set_style_bg_opa(p->obj, LV_OPA_TRANSP, 0);   /* (a state's ground over: none again) */
@@ -1359,7 +1456,7 @@ void lay_update(lay_view_t *v, const lay_values_t *val)
         border_update(p->obj, e, val->flags);
         uint8_t opa = (uint8_t)layout_v_in(e, LP_OPACITY, val->flags, e->opacity);
         if (opa != p->opa) {
-            lv_opa_t lopa = (lv_opa_t)(255 * opa / 100);
+            lv_opa_t lopa = opa_pct(opa);
             lv_obj_set_style_opa(p->obj, lopa, 0);
             if (p->shadow) lv_obj_set_style_opa(p->shadow, lopa, 0);   /* (a cover's: with it) */
             p->opa = opa;
@@ -1383,9 +1480,7 @@ void lay_update(lay_view_t *v, const lay_values_t *val)
 int lay_levels(lay_view_t *v, const int level[3], uint32_t ms)
 {
     if (!v->l || !v->n_level) return 0;
-    int32_t dt = v->level_ms && ms > v->level_ms ? (int32_t)(ms - v->level_ms) : 40;
-    if (dt > 250) dt = 250;
-    v->level_ms = ms;
+    int32_t dt = frame_dt(&v->level_ms, ms);
     int32_t fall = LEVEL_PEAK_FALL * 256 * dt / 1000;
     int busy = 0;
     for (int k = 0; k < 3; k++) {
@@ -1398,8 +1493,7 @@ int lay_levels(lay_view_t *v, const int level[3], uint32_t ms)
         if (!p->obj || level_src(e) < 0) continue;
         if (bar_peak(e)) {                         /* up with the level at once; held, then falling to it */
             int32_t want = level[e->source - LSRC_LEVEL] << 8;
-            if (want >= p->pk) { p->pk = want; p->pk_at = ms; }
-            else if (ms - p->pk_at > LEVEL_PEAK_MS) { p->pk -= fall; if (p->pk < want) p->pk = want; }
+            peak_step(&p->pk, &p->pk_at, want, ms, LEVEL_PEAK_MS, fall);
             busy |= p->pk > want;
         }
         if (!v->on[i]) continue;
@@ -1422,13 +1516,9 @@ lv_obj_t *lay_deco_make(lv_obj_t *parent, const layout_t *l, const layout_elem_t
         o = image(parent, src);
         lv_obj_set_pos(o, x, dy + y);
         *file = src ? e->file : 0;
-    } else {
-        o = box(parent, x, dy + y, w, h);
-        if (e->bg.set) fill(o, rgb(e->bg));
-        grad(o, e->bg_to, e->grad_h);
-    }
-    lv_obj_set_style_radius(o, radius_of(e), 0);
-    border_make(o, e);
+        lv_obj_set_style_radius(o, radius_of(e), 0);
+        border_make(o, e);
+    } else o = box_make(parent, e, x, dy + y, w, h);
     show(o, 0);
     return o;
 }
@@ -1439,24 +1529,19 @@ lv_obj_t *lay_deco_make(lv_obj_t *parent, const layout_t *l, const layout_elem_t
 void lay_deco_apply(lv_obj_t *o, const layout_t *l, const layout_elem_t *e, layout_flags_t flags, uint16_t *file, int shown)
 {
     shown = shown && layout_shown(e, flags);
+    uint32_t bg = 0;
     if (e->kind == LK_IMAGE) {
-        uint16_t at = (uint16_t)layout_v_in(e, LP_FILE, flags, e->file);
-        if (at != *file) {
-            const lv_image_dsc_t *src = lay_picture(l, at);
-            if (src) lv_image_set_src(o, src);
-            *file = src ? at : 0;
-        }
+        state_picture(o, l, e, flags, file);
         shown = shown && *file;
-    } else {
-        const layout_state_t *bg = layout_state(e, LP_BG, flags);
-        if (e->bg.set || bg) fill(o, rgb(bg ? bg->color : e->bg));
-    }
+    } else if (bg_in(e, flags, &bg)) fill(o, bg);
+    else if (lv_obj_get_style_bg_opa(o, 0) != LV_OPA_TRANSP)
+        lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);   /* (a state's ground over, and none of its own: none again, as lay_update) */
     border_update(o, e, flags);
     int dx, dy;                                      /* (moved in a row's state: "x.selected = 8") */
     layout_shift(e, flags, &dx, &dy);
     if (lv_obj_get_style_translate_x(o, 0) != dx) lv_obj_set_style_translate_x(o, dx, 0);
     if (lv_obj_get_style_translate_y(o, 0) != dy) lv_obj_set_style_translate_y(o, dy, 0);
-    lv_opa_t opa = (lv_opa_t)(255 * layout_v_in(e, LP_OPACITY, flags, e->opacity) / 100);
+    lv_opa_t opa = opa_pct(layout_v_in(e, LP_OPACITY, flags, e->opacity));
     if (lv_obj_get_style_opa(o, 0) != opa) lv_obj_set_style_opa(o, opa, 0);
     show(o, shown);
 }
@@ -1487,89 +1572,4 @@ void lay_marquee(lay_view_t *v, int on)
         if (e->kind != LK_TEXT || e->overflow != LOVER_SCROLL || !v->part[i].obj) continue;
         if (lv_label_get_long_mode(v->part[i].obj) != m) lv_label_set_long_mode(v->part[i].obj, m);
     }
-}
-
-/* ---------- the cover at a layout's size ---------- */
-
-void lay_scale_565(const uint16_t *src, int sn, uint16_t *dst, int dn)
-{
-    if (dn < sn) {
-        /* smaller: each pixel the average of the square of the source it covers */
-        for (int y = 0; y < dn; y++) {
-            int y0 = y * sn / dn, y1 = (y + 1) * sn / dn;
-            if (y1 <= y0) y1 = y0 + 1;
-            for (int x = 0; x < dn; x++) {
-                int x0 = x * sn / dn, x1 = (x + 1) * sn / dn;
-                if (x1 <= x0) x1 = x0 + 1;
-                unsigned r = 0, g = 0, b = 0, n = (unsigned)((y1 - y0) * (x1 - x0));
-                for (int sy = y0; sy < y1; sy++)
-                    for (int sx = x0; sx < x1; sx++) {
-                        uint16_t p = src[sy * sn + sx];
-                        r += R5(p); g += G6(p); b += B5(p);
-                    }
-                dst[y * dn + x] = (uint16_t)(((r + n / 2) / n) << 11 | ((g + n / 2) / n) << 5 | (b + n / 2) / n);
-            }
-        }
-        return;
-    }
-    /* larger: between the four source pixels around it, by how near each is (in 256ths) */
-    for (int y = 0; y < dn; y++) {
-        int fy = dn > 1 ? y * (sn - 1) * 256 / (dn - 1) : 0, y0 = fy >> 8, wy = fy & 255, y1 = y0 + 1 < sn ? y0 + 1 : y0;
-        for (int x = 0; x < dn; x++) {
-            int fx = dn > 1 ? x * (sn - 1) * 256 / (dn - 1) : 0, x0 = fx >> 8, wx = fx & 255, x1 = x0 + 1 < sn ? x0 + 1 : x0;
-            uint16_t a = src[y0 * sn + x0], b = src[y0 * sn + x1], c = src[y1 * sn + x0], d = src[y1 * sn + x1];
-#define MIX(F) (unsigned)(((F(a) * (256 - wx) + F(b) * wx) * (256 - wy) + (F(c) * (256 - wx) + F(d) * wx) * wy + 32768) >> 16)
-            dst[y * dn + x] = (uint16_t)(MIX(R5) << 11 | MIX(G6) << 5 | MIX(B5));
-#undef MIX
-        }
-    }
-}
-
-/* Where pixel d of a side n long comes from, in a side sn long, k kept at each end */
-static int slice_from(int d, int n, int sn, int k)
-{
-    if (d < k) return d;
-    if (d >= n - k) return sn - (n - d);
-    return k + (int)((int64_t)(d - k) * (sn - 2 * k) / (n - 2 * k));
-}
-
-int lay_slice(lay_sliced_t *out, const lv_image_dsc_t *src, int w, int h, int k)
-{
-    free(out->px);
-    out->px = NULL;
-    memset(&out->dsc, 0, sizeof out->dsc);
-    if (w <= 0 || h <= 0 || !src || !src->data) return -1;
-    int sw = (int)src->header.w, sh = (int)src->header.h;
-    int alpha = src->header.cf == LV_COLOR_FORMAT_RGB565A8;
-    if ((!alpha && src->header.cf != LV_COLOR_FORMAT_RGB565) || sw <= 0 || sh <= 0) return -1;
-    /* (k no more than half of either side, the picture's or the size's: a middle left to stretch) */
-    int kx = k, ky = k;
-    if (kx > (sw - 1) / 2) kx = (sw - 1) / 2;
-    if (kx > (w - 1) / 2) kx = (w - 1) / 2;
-    if (ky > (sh - 1) / 2) ky = (sh - 1) / 2;
-    if (ky > (h - 1) / 2) ky = (h - 1) / 2;
-    uint8_t *px = malloc((size_t)w * h * (alpha ? 3 : 2));
-    if (!px) return -1;
-    const uint16_t *sc = (const uint16_t *)(const void *)src->data;
-    const uint8_t *sa = src->data + (size_t)sw * sh * 2;
-    uint16_t *c = (uint16_t *)(void *)px;
-    uint8_t *a = px + (size_t)w * h * 2;
-    for (int y = 0; y < h; y++) {
-        int fy = slice_from(y, h, sh, ky);
-        for (int x = 0; x < w; x++) {
-            size_t from = (size_t)fy * sw + slice_from(x, w, sw, kx), to = (size_t)y * w + x;
-            c[to] = sc[from];
-            if (alpha) a[to] = sa[from];
-        }
-    }
-    out->px = px;
-    out->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    out->dsc.header.cf = src->header.cf;
-    out->dsc.header.w = (uint32_t)w;
-    out->dsc.header.h = (uint32_t)h;
-    out->dsc.header.stride = (uint32_t)w * 2;
-    out->dsc.data_size = (uint32_t)((size_t)w * h * (alpha ? 3 : 2));
-    out->dsc.data = px;
-    lv_image_cache_drop(&out->dsc);
-    return 0;
 }

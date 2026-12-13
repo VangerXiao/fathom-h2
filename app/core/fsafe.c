@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -73,4 +74,28 @@ int file_write_whole(const char *path, const void *a, size_t an, const void *b, 
     if (!f) return -1;
     int ok = (!an || fwrite(a, 1, an, f) == an) && (!b || !bn || fwrite(b, 1, bn, f) == bn);
     return file_commit(f, ok, tmp, path);
+}
+
+char *file_read_all(const char *path, size_t max, size_t *len, int *unread)
+{
+    if (unread) *unread = 0;
+    FILE *f = fopen(path, "rbe");
+    if (!f) {
+        if (unread) *unread = errno != ENOENT;
+        return NULL;
+    }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *b = n < 0 || (size_t)n > max ? NULL : malloc((size_t)n + 1);
+    size_t got = b ? fread(b, 1, (size_t)n, f) : 0;
+    fclose(f);
+    if (!b || got != (size_t)n) {
+        if (unread) *unread = 1;
+        free(b);
+        return NULL;
+    }
+    b[got] = '\0';
+    if (len) *len = got;
+    return b;
 }

@@ -1,0 +1,38 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Undertow's header: the screen's name at the left, what is on, the time and
+; the battery at the right, on the theme's dark with nothing drawn round them.
+[layout]
+format = 1
+
+[screen]
+height = 28
+bg = bg
+
+[text where]
+x = 14
+y = 0
+h = 28
+valign = middle
+text = {screen}
+font = head
+color = text
+overflow = scroll
+ends_before = status
+
+[text right]
+right = 14
+y = 0
+h = 28
+valign = middle
+text = {clock}   {battery}
+font = meta
+color = text_muted
+color.low_battery = warning
+
+; (y = 4: the icons' ink centred on the digits beside them; at 6 they sat 2 px low)
+[icons status]
+y = 4
+left_of = right
+color = text_muted
+play_color = signal

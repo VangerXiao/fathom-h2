@@ -122,7 +122,8 @@ the album's letter lit); Play opens the album and Menu is its menu, as in the li
 Home can show: Play shows or hides an item, and Menu picks it up to move: it says
 **Moving**, with arrows up and down in place of its icon, the other items are dimmed, and the wheel takes it up or down
 the list; Menu again (or Play, or Back) puts it down (Settings always stays). Menu on an item on Home itself hides it (**Hide
-from Home**), and its last entry, **Edit home screen**, opens this page. Your own themes go in the card's `fathom/themes/` folder
+from Home**), and its last entry, **Edit home screen**, opens this page. Two items are hidden until you show them here:
+**Queue** (the song playing and the ones that play next; the ones already heard are above, greyed, and Play on one goes back to it) and **Shuffle all albums**. Your own themes go in the card's `fathom/themes/` folder
 ([THEMES.md](THEMES.md) explains every option); restart the H2 to see a new one.
 To make your own theme on the H2: Settings → Interface → Theme → **New basic theme**, or
 **Menu** on a theme to change it (a built-in one opens as a copy). Choose dark or light and
@@ -207,7 +208,8 @@ wider spreads them further and turns the level down so nothing clips (0.8 dB at 
 as it is.
 
 **Pure mode** (Settings → Sound) turns off the EQ, crossfeed, stereo width, balance and volume levelling in
-one go, and Now Playing shows "Bit-perfect" while the music reaches the DAC exactly as in the file.
+one go. Now Playing shows "Bit-perfect" while the music reaches the DAC exactly as in the file: in Pure
+mode, and also with each of those off by hand, so the line tells you that nothing is on.
 
 ## Bluetooth headphones
 
@@ -215,6 +217,10 @@ Settings → Bluetooth, turn it on, put the headphones in pairing mode, choose *
 headphones** and select them. Playback moves to them while they're connected, the volume
 keys set their volume, and their own buttons play, pause and skip. Menu on a paired
 device forgets it.
+
+Wired headphones plugged in while Bluetooth ones are connected take the sound, and playback
+goes on in them. Unplug them and the sound goes back to the Bluetooth ones, if they are
+still connected.
 
 Settings → Bluetooth → Audio is **Longer range** by default: it sends less over the air, so
 the link holds further away. **Best sound** sends more, for when the H2 stays close. With
@@ -370,7 +376,9 @@ Settings → Power → Battery shows how much charge is left and roughly how lon
 and opens a graph of the last day or week. **Power off when idle** switches the H2 off
 when it's paused and untouched on battery (15 minutes by default). The **sleep timer**
 (Settings → Playback, and in quick settings) stops the music after a while or at the end
-of the album.
+of the album. Press Play on it, then turn the wheel: each step is 5 minutes, from Off
+up to 2 hours, and one step past 2 hours is the end of the album. Press Play again when
+it's set.
 
 ## Updating Fathom
 
@@ -387,7 +395,8 @@ out when you ask for it: Find stations, Find podcasts, Find cover, playing a sta
 Every request says it comes from Fathom, and most say which version.
 
 To update: Settings → About → **Check for updates** (it reads **Update available** once
-Fathom has seen one), then **Update to vX.Y.Z**. It
+Fathom has seen one), then **Update to vX.Y.Z**; **What's new** under it shows what the
+release brings before you install it. The update
 downloads (about 14 MB) while the music plays on, checks every file, then asks: **Play**
 installs it and restarts the H2, **Back** cancels. It needs about 65 MB free on the card
 while it works. Your music, settings, library, playlists, EQs, themes and Wi-Fi networks
@@ -437,7 +446,7 @@ Update** as in [INSTALL.md](INSTALL.md). Your settings and library are where you
 Fathom keeps its settings, library and cover cache in the card's `fathom` folder, and
 that's where you add things of your own: `radio.txt`, `eq/`, `themes/`, `lang/` and
 `packs/` (all above). `podcasts/` holds your shows, their episodes' downloads and where you left each;
-`lyrics/` the lyrics found online; `radio-icons/` your stations' logos and what the station directory said about them, fetched and asked again if you delete them. Wi-Fi passwords and the network drive's password are kept there too, so anyone
+`lyrics/` the lyrics found online; `waves.bin` the songs' waveforms, for themes that draw one (each measured the first time its song plays; deleted, they are measured again); `radio-icons/` your stations' logos and what the station directory said about them, fetched and asked again if you delete them. Wi-Fi passwords and the network drive's password are kept there too, so anyone
 holding the card can read them.
 
 More for the technically minded (SSH, logs, recovery): [ADVANCED.md](ADVANCED.md).

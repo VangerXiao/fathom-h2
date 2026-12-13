@@ -334,6 +334,52 @@ static void test_release(void)
         CHECK(!update_is_newer(r.tag, "v0.7.0"));
         CHECK(update_is_newer(r.tag, "v0.6.2"));
     }
+    {   /* a release's notes: the points before the first heading, as the points screen reads them */
+        char out[UPDATE_NOTES_MAX];
+        update_notes_summary("# Fathom 0.27.0 for the HiFi Walker H2\r\n\r\n- Faster in big libraries\r\n"
+                             "- Streamed podcasts restart where you left off\r\n  - even after a restart\r\n\r\n"
+                             "## Fresh install\r\n\r\n- not a point of the summary\r\n", out, sizeof out);
+        CHECKF(!strcmp(out, "Faster in big libraries\nStreamed podcasts restart where you left off\n  even after a restart"), "%s", out);
+        update_notes_summary("- **Bold** and `code` and a [link](https://example.com/x) here\n- next", out, sizeof out);
+        CHECKF(!strcmp(out, "Bold and code and a link here\nnext"), "%s", out);
+        update_notes_summary("- brackets [as they are] and (these) stay\n", out, sizeof out);
+        CHECKF(!strcmp(out, "brackets [as they are] and (these) stay"), "%s", out);
+        update_notes_summary("No points here.\n\n## Fresh install\n- one\n", out, sizeof out);
+        CHECK(!out[0]);
+        update_notes_summary("", out, sizeof out);
+        CHECK(!out[0]);
+        update_notes_summary(NULL, out, sizeof out);
+        CHECK(!out[0]);
+        update_notes_summary("-\n- \n-no space\n- a\tb\x01" "c\n", out, sizeof out);   /* (empty points, not a point, bytes that aren't text) */
+        CHECKF(!strcmp(out, "abc"), "%s", out);
+        /* more points than the screen is given: the first UPDATE_NOTES_POINTS */
+        char many[1024] = "";
+        for (int i = 0; i < UPDATE_NOTES_POINTS + 3; i++) snprintf(many + strlen(many), sizeof many - strlen(many), "- point %d\n", i);
+        update_notes_summary(many, out, sizeof out);
+        int lines = 1;
+        for (const char *q = out; *q; q++) lines += *q == '\n';
+        CHECKF(lines == UPDATE_NOTES_POINTS && !strstr(out, "point 8"), "%d points: %s", lines, out);
+        /* a point longer than a point may be: cut, and not inside a character */
+        char longp[600] = "- ";
+        for (int i = 0; i < 120; i++) strcat(longp, "\xC3\xA9");            /* 240 bytes of "e acute" */
+        update_notes_summary(longp, out, sizeof out);
+        CHECKF(strlen(out) == UPDATE_NOTES_POINT && (unsigned char)out[strlen(out) - 1] == 0xA9, "%zu bytes", strlen(out));
+        /* a buffer too small for the second point: the first alone, whole */
+        char small[12];
+        update_notes_summary("- first one\n- second\n", small, sizeof small);
+        CHECKF(!strcmp(small, "first one"), "%s", small);
+        update_notes_summary("- first one\n", small, 5);
+        CHECK(!small[0]);
+        /* GitHub's answer carries them (its body), and one without notes has none */
+        update_release_t n1;
+        const char *with = "{\"tag_name\":\"v0.8.0\",\"body\":\"# Fathom 0.8.0\\r\\n\\r\\n- One thing\\r\\n- Another \\\"quoted\\\"\\r\\n\\r\\n## Fresh install\\r\\n- no\","
+                           "\"assets\":[{\"name\":\"fathom-h2-0.8.0.zip\",\"size\":9,\"browser_download_url\":\"https://x/r.zip\"}]}";
+        CHECK(update_parse_release(with, strlen(with), &n1) == 0);
+        CHECKF(!strcmp(n1.notes, "One thing\nAnother \"quoted\""), "%s", n1.notes);
+        const char *without = "{\"tag_name\":\"v0.8.0\",\"assets\":[{\"name\":\"fathom-h2-0.8.0.zip\",\"size\":9,"
+                              "\"browser_download_url\":\"https://x/r.zip\"}]}";
+        CHECK(update_parse_release(without, strlen(without), &n1) == 0 && !n1.notes[0]);
+    }
     update_release_t r;
     const char *pre = "{\"tag_name\":\"v0.8.0\",\"prerelease\":true,\"assets\":[{\"name\":\"fathom-h2-0.8.0.zip\","
                       "\"size\":5,\"browser_download_url\":\"https://x/a.zip\"}]}";

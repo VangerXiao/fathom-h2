@@ -84,7 +84,7 @@ void render_cf(void)
         tr_fill(src, sizeof src, "Source: %s", m.source == CF_APPLE ? "Apple" : "MusicBrainz", NULL);
         set_text(S.cf_note, pic == -2 ? tr("Couldn't fetch it") : src);
         snprintf(hint, sizeof hint, "%d / %d  %s", S.cf_k + 1, n,
-                 tr(pic == 1 ? "<Play>: use this cover" : pic == 0 ? "Fetching its picture\xE2\x80\xA6"
+                 tr_keys(pic == 1 ? "<Play>: use this cover" : pic == 0 ? "Fetching its picture\xE2\x80\xA6"
                     : pic == -2 ? "<Play> tries again" : "No picture"));
         set_text(S.cf_hint, hint);
     } else {
@@ -94,7 +94,7 @@ void render_cf(void)
         set_text(S.cf_artist, "");
         set_text(S.cf_meta, "");
         set_text(S.cf_note, st == -2 ? tr("No network, or no answer") : "");
-        set_text(S.cf_hint, st == 0 ? "" : tr("<Back>: done"));
+        set_text(S.cf_hint, st == 0 ? "" : tr_keys("<Back>: done"));
     }
 }
 

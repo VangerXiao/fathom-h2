@@ -1,0 +1,36 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] usb: gadget: u_audio: the PCM buffer from vmalloc, not contiguous pages
+
+u_audio's PCM buffer is plain memory: the ISO completion handler copies
+packets into it (capture) or out of it (playback) with memcpy, and nothing
+hands it to a device. It was allocated as SNDRV_DMA_TYPE_CONTINUOUS, at
+hw_params time, with __GFP_RETRY_MAYFAIL: up to 64 KiB of contiguous pages
+(order 4), a request that is allowed to fail.
+
+On the HiFi Walker H2 (26 MB of RAM, one zone) it does fail once the player
+has run for a while: the UAC2 capture at 192 kHz asks for 16 periods of
+2.5 ms (61 KiB), hw_params returns ENOMEM, and the application is left with
+whatever smaller buffer it can get (seen: 1024 frames, 5 ms, and overruns).
+
+SNDRV_DMA_TYPE_VMALLOC needs no contiguous pages. The managed-buffer helpers
+handle its mmap; the completion handler's memcpy does not care.
+
+Signed-off-by: Fathom
+---
+--- a/drivers/usb/gadget/function/u_audio.c
++++ b/drivers/usb/gadget/function/u_audio.c
+@@ -1438,7 +1438,13 @@
+ 	snprintf(card->longname, sizeof(card->longname), "%s %i",
+ 		 card_name, card->dev->id);
+ 
+-	snd_pcm_set_managed_buffer_all(pcm, SNDRV_DMA_TYPE_CONTINUOUS,
++	/*
++	 * Not SNDRV_DMA_TYPE_CONTINUOUS: the buffer is only ever copied into
++	 * and out of (u_audio_iso_complete), never handed to a device, and a
++	 * contiguous 64 KiB (order 4) is a request that may fail on a small
++	 * machine that has run for a while.
++	 */
++	snd_pcm_set_managed_buffer_all(pcm, SNDRV_DMA_TYPE_VMALLOC,
+ 				       NULL, 0, BUFF_SIZE_MAX);
+ 
+ 	err = snd_card_register(card);

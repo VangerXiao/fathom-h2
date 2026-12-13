@@ -27,6 +27,8 @@ set(FATHOM_SRC_LIBRARY
   ${_r}/library/tags.c ${_r}/library/cue.c
   ${_r}/library/library.c ${_r}/library/library_browse.c ${_r}/library/library_level.c
   ${_r}/library/library_pixels.c ${_r}/library/library_playlists.c ${_r}/library/library_plays.c ${_r}/library/library_moves.c
+  ${_r}/library/library_scan_playlists.c ${_r}/library/library_covers.c
+  ${_r}/library/library_groups.c
   ${_r}/library/library_search.c ${_r}/library/library_trying.c ${_r}/library/library_upkeep.c
   ${_r}/library/reader.c ${_r}/library/artdec.c ${_r}/library/fatwalk.c ${_r}/library/playlist.c
   ${_r}/library/stb_impl.c ${_r}/library/lyrics.c)
@@ -44,24 +46,29 @@ set(FATHOM_SRC_FFMPEG
 set(FATHOM_SRC_NET
   ${_r}/net/http.c ${_r}/net/json.c ${_r}/net/radiodir.c ${_r}/net/radioicon.c ${_r}/net/podcast.c
   ${_r}/net/podsync.c ${_r}/net/coverfind.c ${_r}/net/netclock.c ${_r}/net/sha256.c ${_r}/net/unzip.c
-  ${_r}/net/update.c ${_r}/net/packfetch.c ${_r}/net/lyricfind.c ${_r}/net/neturl.c ${_r}/net/portal.c)
+  ${_r}/net/update.c ${_r}/net/packfetch.c ${_r}/net/lyricfind.c ${_r}/net/neturl.c ${_r}/net/portal.c
+  ${_r}/net/podstore.c)
 
 set(FATHOM_SRC_ENGINE
   ${_r}/audio/engine.c ${_r}/audio/loudness.c ${_r}/audio/btconv.c ${_r}/audio/eq.c ${_r}/audio/tempo.c
-  ${_r}/audio/crossfeed.c ${_r}/audio/out_null.c ${_r}/audio/out_clock.c ${_r}/audio/meter.c)
+  ${_r}/audio/crossfeed.c ${_r}/audio/out_null.c ${_r}/audio/out_clock.c ${_r}/audio/meter.c ${_r}/audio/wave.c)
 
 set(FATHOM_SRC_PLAYER
-  ${_r}/player/player.c ${_r}/player/radio.c ${_r}/player/rfmeta.c)
+  ${_r}/player/player.c ${_r}/player/player_save.c ${_r}/player/player_streams.c ${_r}/player/radio.c ${_r}/player/rfmeta.c ${_r}/player/waver.c ${_r}/player/wavestore.c)
 
 # The interface: what needs no LVGL, and what does
 set(FATHOM_SRC_UI_BASE
-  ${_r}/ui/theme.c ${_r}/ui/coverflow.c ${_r}/ui/glyphpack.c ${_r}/ui/layout.c ${_r}/ui/fontcov.c)
+  ${_r}/ui/theme.c ${_r}/ui/coverflow.c ${_r}/ui/glyphpack.c ${_r}/ui/layout.c ${_r}/ui/layout_parse.c ${_r}/ui/layout_check.c
+  ${_r}/ui/fontcov.c)
 set(FATHOM_SRC_UI
   ${_r}/ui/fonts.c ${_r}/ui/assets.c ${_r}/ui/ui.c ${_r}/ui/ui_graphs.c ${_r}/ui/ui_lyrics.c
-  ${_r}/ui/ui_layout.c ${_r}/ui/ui_covers.c
+  ${_r}/ui/ui_layout.c ${_r}/ui/ui_pixels.c ${_r}/ui/ui_covers.c
   ${_r}/ui/ui_rows.c
+  ${_r}/ui/ui_slide.c
   ${_r}/ui/ui_home.c
+  ${_r}/ui/ui_np.c
   ${_r}/ui/ui_flow.c
+  ${_r}/ui/ui_header.c
   ${_r}/ui/ui_coverfind.c
   ${_r}/ui/ui_eq.c
   ${_r}/ui/ui_theme_edit.c
@@ -74,6 +81,7 @@ set(FATHOM_SRC_UI
   ${_r}/ui/ui_context.c
   ${_r}/ui/ui_settings.c
   ${_r}/ui/ui_pane.c
+  ${_r}/ui/ui_tiles.c
   ${_r}/ui/ui_grid.c)
 
 # What a tool that only plays or measures a file needs beside the decoders

@@ -2,6 +2,7 @@
 /* Additional terms under GPLv3 section 7: see LICENSE. */
 #include "radio.h"
 #include "core/fsafe.h"
+#include "core/utf8.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -310,28 +311,11 @@ int radio_remove(const char *path, const char *example, const char *url)
     return r;
 }
 
-/* Control characters (a line break, a tab: whatever a station sends) as one
- * space a run, none at the ends, as for a song's tags (library/tags.c): a
- * line break in a station's title made Now Playing's one line two, the
- * second over what's below it. */
-static void one_line(char *s)
-{
-    size_t w = 0;
-    int gap = 0;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        if (*p < 0x20 || *p == 0x7F) { gap = 1; continue; }
-        if (gap && w) s[w++] = ' ';
-        gap = 0;
-        s[w++] = (char)*p;
-    }
-    s[w] = '\0';
-}
-
 void radio_split_meta(const char *meta, char *artist, size_t an, char *title, size_t tn)
 {
     char m[512];
     snprintf(m, sizeof m, "%s", meta);
-    one_line(m);
+    utf8_one_line(m);                  /* (a line break in a station's title made Now Playing's one line two, the second over what's below it) */
     const char *d = strstr(m, " - ");
     if (d) {
         trim_copy(artist, an, m, d);

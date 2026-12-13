@@ -86,6 +86,12 @@ ICON_FILE_MAX = 64 * 1024          # an icon's file (THEME_ICON_FILE_MAX)
 MAX_MISTAKES = 50                  # a file is read no further after this many
 MAX_BARS = 4                       # progress bars in a layout
 MAX_METERS = 2                     # spectrum meters in a layout
+WAVE_BARS_MAX = 160                # a wave's bars (a progress bar with style = wave)
+
+
+def wave_bars(bars, gap, w):
+    """A wave's bars as drawn in w px: those it says, or as many 2 px wide, gap apart, as fit."""
+    return bars if bars else max(1, min(WAVE_BARS_MAX, (w + gap) // (2 + gap)))
 PICTURES_MAX = 48                  # different pictures a theme names (as the player keeps)
 PICTURE_NAME_MAX = 95              # bytes in a picture's name
 MIN_PX = 15
@@ -148,7 +154,7 @@ CALLS = [("title", "NP"), ("artist", "NP"), ("album", "NP"), ("position", "NP"),
 FLAGS = [("active", "NP"), ("playing", "ANY"), ("paused", "ANY"), ("stopped", "ANY"), ("radio", "NP"),
          ("podcast", "NP"), ("live", "NP"), ("connecting", "NP"), ("cover", "NP"), ("scrubbing", "NP"),
          ("shuffle", "ANY"), ("repeat", "ANY"), ("repeat_one", "ANY"), ("stop_after", "NP"), ("bitperfect", "NP"),
-         ("next", "NP"), ("queue", "NP"), ("eq", "ANY"), ("charging", "ANY"), ("bluetooth", "ANY"), ("wifi", "ANY"),
+         ("wave", "NP"), ("next", "NP"), ("queue", "NP"), ("eq", "ANY"), ("charging", "ANY"), ("bluetooth", "ANY"), ("wifi", "ANY"),
          ("selected", "LIST"), ("current", "LIST"), ("odd", "LIST"), ("favourite", "NP"), ("lossless", "NP"),
          ("hires", "NP"), ("low_battery", "ANY"), ("headphones", "ANY"), ("line_out", "ANY"), ("sleep", "ANY"),
          ("prev_key", "ANY"), ("next_key", "ANY"), ("artist", "NP"), ("album", "NP"), ("track", "NP"), ("disc", "NP"),
@@ -159,7 +165,7 @@ CALL_WHERE, FLAG_WHERE = dict(CALLS), dict(FLAGS)
 # (as layout_names.def's LAYOUT_ICON_IMAGE), and a row's icons' column at most (LAYOUT_ICON_IMAGE_W_MAX)
 ICON_IMAGES = ["now_playing", "shuffle", "search", "albums", "artists", "album_artists", "songs", "playlists",
                "favourites", "recent", "history", "radio", "settings", "genres", "composers", "years", "folders",
-               "podcasts", "shuffle_albums", "update", "smart_playlist", "moving"]
+               "podcasts", "shuffle_albums", "queue", "update", "smart_playlist", "moving"]
 ICON_IMAGE_W_MAX, ICON_UNKNOWN_MAX = 48, 4
 # [pane] (home.layout's): its picture's px, what is kept inside its edges; the rows between the margins at least, and
 # warned of under (layout.h: LAYOUT_PANE_*, LAYOUT_ROWS_W_*)
@@ -198,7 +204,7 @@ KEYS = [("x", ALL), ("y", ALL), ("w", {"box", "text", "progress", "meter", "back
         ("marker", {"progress"}), ("marker_color", {"progress"}), ("knob", {"progress"}),
         ("ends_before", {"text"}), ("left_of", {"icons"}), ("space", {"text", "icons"}), ("below", {"text", "box", "image"}),
         ("right_of", {"image"}), ("level_with", {"image"}), ("face", {"text", "progress"}), ("frames", {"image"}), ("fps", {"image"}), ("columns", {"image"}),
-        ("case", {"text"}), ("hide", {"icons"}), ("bars", {"meter"}), ("peak", {"meter", "progress"}), ("peak_color", {"meter", "progress"}), ("play_color", {"icons"}),
+        ("case", {"text"}), ("hide", {"icons"}), ("bars", {"meter", "progress"}), ("peak", {"meter", "progress"}), ("peak_color", {"meter", "progress"}), ("play_color", {"icons"}),
         ("from", {"dial"}), ("to", {"dial"}), ("hand", {"dial"}), ("dot", {"dial"}), ("inner", {"dial"}), ("spin", {"cover"}), ("chars", {"progress"}),
         ("letter_space", {"text"}), ("line_space", {"text"}), ("shadow_color", {"cover"}), ("shadow_offset", {"cover"}),
         ("pause_image", {"cover"}), ("pause_color", {"cover"}), ("steps", {"image"}),
@@ -223,7 +229,7 @@ ELEM_COLOURS = {"bg": "bg", "color": "color", "border_color": "border_color", "m
 ELEM_YES_NO = ("wrap", "peak", "pause", "marker")
 ELEM_CHOICES = {"align": ["left", "center", "right"], "valign": ["top", "middle", "bottom", "caps"],
                 "overflow": ["dots", "scroll", "clip"], "hand": ["dot", "needle"], "shadow": ["theme", "none", "hard"],
-                "style": ["theme", "bar", "segments", "text"], "gradient": ["vertical", "horizontal"],
+                "style": ["theme", "bar", "segments", "text", "wave"], "gradient": ["vertical", "horizontal"],
                 "direction": ["right", "left", "up", "down"]}
 ELEM_NAMES = {"gives_way_to": "ref_gives", "ends_before": "ref_ends", "left_of": "ref_left", "level_with": "ref_level"}
 # ...and a kind, as a message names it ("a text has no file")
@@ -340,7 +346,8 @@ def parse_theme(text):
     """(theme, errors): theme is a dict of what the file sets, with the player's defaults filled in."""
     t = {"name": "", "dark": True, "radius": 10, "font": "atkinson", "font_file": "", "font_file_title": "", "font_file_extra": "",
          "font_px": {}, "icons": {}, "color": {}, "unknown_keys": 0, "preview": "", "selection_bar": False, "corner": "round",
-         "popup": {"border": 2, "radius": None, "pad": 14, "font": 0, "face": "main", "place": "bottom"}}
+         "popup": {"border": 2, "radius": None, "pad": 14, "font": 0, "face": "main", "place": "bottom"},
+         "covers": {"style": "plain", "dot": 0, "tones": 0}}
     errors = []
     section = ""
     if text.startswith("\xef\xbb\xbf"):
@@ -513,6 +520,55 @@ def ini_popup(t, section, k, v, say):
         t["unknown_keys"] += 1
 
 
+def ini_covers(t, section, k, v, say):
+    """[covers]: every cover in two colours, in dots (style = dither), as theme.c reads it."""
+    cv = t["covers"]
+    if k == "style":
+        if v not in ("plain", "dither"):
+            say("[covers] style = %s: plain or dither" % v)
+        else:
+            cv["style"] = v
+    elif k == "dot":
+        n = whole(v, 1, 4)
+        if n is None:
+            say("[covers] dot = %s: 1 to 4 px" % v)
+        else:
+            cv["dot"] = n
+    elif k == "tones":
+        n = 0 if v == "all" else whole(v, 2, 6)
+        if n is None:
+            say("[covers] tones = %s: 2 to 6, or all" % v)
+        else:
+            cv["tones"] = n
+    elif k in ("light", "dark"):
+        if v in COLORS[:16]:
+            cv[k] = v
+        elif parse_hex(v) is not None:
+            cv[k] = parse_hex(v)
+        else:
+            say("[covers] %s = %s: #RRGGBB or a colour of [color]" % (k, v))
+    else:
+        t["unknown_keys"] += 1
+
+
+def cover_inks(t):
+    """[covers] style = dither's two colours (light, dark), as theme_cover_inks gives them: those the theme says,
+    else the lighter and the darker of its text and bg. None with style = plain."""
+    c, cv = t["color"], t["covers"]
+    if cv["style"] != "dither":
+        return None
+
+    def luma(rgb):
+        return ((rgb >> 16) & 255) * 77 + ((rgb >> 8) & 255) * 150 + (rgb & 255) * 29
+    hi = c["text"] if luma(c["text"]) >= luma(c["bg"]) else c["bg"]
+    lo = c["bg"] if hi == c["text"] else c["text"]
+    if "light" in cv:
+        hi = popup_ink(c, cv["light"], "text")
+    if "dark" in cv:
+        lo = popup_ink(c, cv["dark"], "bg")
+    return hi, lo
+
+
 def ini_other(t, section, k, v, say):
     """[decor] icons; [art] style and [decor] header_pattern (once planned, never drawn: older themes have them);
     anything else is a newer format's, ignored."""
@@ -528,7 +584,7 @@ def ini_other(t, section, k, v, say):
 
 
 INI_SECTIONS = {"theme": ini_theme, "color": ini_color, "font": ini_font, "icons": ini_icons, "shape": ini_shape,
-                "popup": ini_popup}
+                "popup": ini_popup, "covers": ini_covers}
 
 
 def theme_defaults(t, errors):
@@ -574,6 +630,9 @@ def validate_theme(t):
         r = contrast(popup_ink(c, pp.get("color"), "text"), popup_ink(c, pp.get("bg"), "surface"))
         if r < 4.5:
             out.append("[popup] color on its bg: %.1f < 4.5" % r)
+    inks = cover_inks(t)                         # [covers]'s two colours apart enough for a picture to show
+    if inks and contrast(inks[0], inks[1]) < 3.0:
+        out.append("[covers] light on dark: %.1f < 3.0" % contrast(inks[0], inks[1]))
     if pp["face"] == "extra" and (not t["font_file_extra"] or not pp["font"]):
         out.append("[popup] face = extra needs [font] extra and [popup] font (px)")
     for role in ROLES:
@@ -1133,6 +1192,7 @@ class Element:
         self.shadow, self.pause = "theme", True
         self.hide = set()                                              # an [icons] row's "hide = play, wifi": left out
         self.source, self.style, self.segments, self.gap, self.marker = "position", "theme", 24, 2, True
+        self.bars = 0                          # a meter's bars; a wave's (0: as many 2 px wide as fit)
         self.states = []                       # (prop, flag, negated, value)
         self.said = False                      # its text or picture was given, and refused: not also "missing"
         self.said_font = False                 # its font or face was given (a bar's: only in characters)
@@ -1466,6 +1526,8 @@ class _Reader:
             e.said_grad = True
         if key in ELEM_NUMBERS:
             attr, lo, hi = ELEM_NUMBERS[key]
+            if key == "bars" and e.kind == "progress":   # (a wave's)
+                lo, hi = 8, WAVE_BARS_MAX
             n = self.number(what, v, lo, hi)
             if n is not None:
                 setattr(e, attr, n)
@@ -1808,8 +1870,26 @@ class _Reader:
                 self.fail("%s: a progress bar needs its size (w and h)" % what)
             if e.chars is not None or e.said_font:
                 self.fail("%s: chars, font and face are for a bar in characters (style = text)" % what)
-        if (e.bar_image or e.bar_bg) and e.style in ("segments", "text"):
+        if (e.bar_image or e.bar_bg) and e.style in ("segments", "text", "wave"):
             self.fail("%s: a bar of pictures (image, bg_image) is cut where it has got to: style = %s has none" % (what, e.style))
+        if e.style == "wave":                # the song's waveform: bars across it, the part played in color
+            cw, _ = self.l.cell()
+            mw = e.w if e.w is not None else cw - (e.x or 0) - (e.right or 0)
+            if e.source != "position":
+                self.fail("%s: a wave is the song's, and shows where it has got to (source = position)" % what)
+            if e.direction != "right":
+                self.fail("%s: a wave runs with the song, towards the right (direction = right)" % what)
+            if e.bg_to is not None or e.color_to is not None or e.said_grad:
+                self.fail("%s: a wave is in its two colours: color_to, bg_to and gradient are a plain bar's" % what)
+            if e.file:
+                self.fail("%s: a wave has no knob: its bars change colour where the song has got to" % what)
+            if has_w and e.bars and e.bars + (e.bars - 1) * e.gap > mw:
+                self.fail("%s: %d bars %d px apart need %d px across; it is %d"
+                          % (what, e.bars, e.gap, e.bars + (e.bars - 1) * e.gap, mw))
+            elif has_w and not e.bars and wave_bars(0, e.gap, mw) < 8:
+                self.fail("%s: a wave needs room for 8 bars; in %d px there are %d" % (what, mw, wave_bars(0, e.gap, mw)))
+        elif e.bars:
+            self.fail("%s: bars is for a wave (style = wave): segments are a plain bar's" % what)
         if e.bar_image and e.color_to is not None:
             self.fail("%s: color_to is for a part done in colours: image draws it" % what)
         if e.bar_bg and e.bg_to is not None:
@@ -2575,11 +2655,25 @@ def validate_layout(l, theme):
     return out
 
 
+def text_calls(text, call):
+    """A text that makes this call ("{battery}"; not "{{battery}": the word itself after a brace)."""
+    i = 0
+    while i < len(text):
+        if text[i] == "{":
+            if text[i + 1:i + 2] == "{":
+                i += 2
+                continue
+            if text.startswith(call, i):
+                return True
+        i += 1
+    return False
+
+
 def layout_shows(l, call, src):
     """Something in the layout shows this value: a text with its call (or a state's text), a bar, a dial or a picture
     that follows it."""
-    return any((e.kind == "text" and call in (e.text or "")) or
-               any(prop == "text" and call in (value or "") for prop, _, _, value in e.states) or
+    return any((e.kind == "text" and text_calls(e.text or "", call)) or
+               any(prop == "text" and text_calls(value or "", call) for prop, _, _, value in e.states) or
                (e.kind in ("progress", "dial") and e.source == src) or (e.kind == "image" and e.follow == src)
                for e in l.el)
 
@@ -3439,6 +3533,7 @@ class _Mock:
         self.f = ThemeFonts(theme, folder, fonts_dir)
         self.pics = {}                      # a picture's name -> (its id in the sheet, w, h)
         self.defs = []
+        self.ink_dots = False                  # ([covers] style = dither's dots: in defs once a cover needs them)
         self.grads = {}                      # (from, to, which way) -> a gradient's id in the sheet
         self.clip = 0
         self.flow = {}                       # (view(): where what is placed below a text ends up)
@@ -3467,6 +3562,27 @@ class _Mock:
         if r == "theme":
             return 0 if self.t["selection_bar"] else self.t["radius"]
         return 999 if r == "pill" else r
+
+    def cover_fill(self, fill):
+        """A made-up cover's colour as the theme shows covers: itself, or with [covers] style = dither one of the
+        theme's two colours: the dark one, the light one, or for a tone in between a sparse grid of the light one's
+        dots on the dark (a sketch of the player's pattern, not its pixels)."""
+        inks = cover_inks(self.t)
+        if not inks:
+            return fill
+        hi, lo = "#%06X" % inks[0], "#%06X" % inks[1]
+        c = int(fill[1:], 16)
+        luma = (((c >> 16) & 255) * 77 + ((c >> 8) & 255) * 150 + (c & 255) * 29) >> 8
+        if luma < 70 or luma > 170:
+            return lo if luma < 70 else hi
+        if not self.ink_dots:
+            d = self.t["covers"]["dot"] or 1
+            self.ink_dots = True
+            self.defs.append('<pattern id="inkdots" patternUnits="userSpaceOnUse" width="%d" height="%d">'
+                             '<rect width="%d" height="%d" fill="%s"/><rect width="%d" height="%d" fill="%s"/>'
+                             '<rect x="%d" y="%d" width="%d" height="%d" fill="%s"/></pattern>' %
+                             (4 * d, 4 * d, 4 * d, 4 * d, lo, d, d, hi, 2 * d, 2 * d, d, d, hi))
+        return "url(#inkdots)"
 
     def rect(self, x, y, w, h, fill, r=0, opacity=100, stroke=None, sw=0):
         if w <= 0 or h <= 0:
@@ -3568,7 +3684,7 @@ class _Mock:
         return '<g filter="url(#%s)">%s</g>' % (tints[ink], use)
 
     def icon_col(self, l, row_h):
-        """A list's icons' column: 22 px, or its widest [icon_images] picture that fits a row (ui.c's icon_col)."""
+        """A list's icons' column: 22 px, or its widest [icon_images] picture that fits a row (ui_rows.c's icon_col)."""
         w = 22
         for pic in l.icon_images.values():
             pw, ph = self.pic_size(pic)
@@ -3940,7 +4056,7 @@ class _Mock:
                               ("136,136 40,136 136,52", "#E2B04A"), ("68,34 106,72 68,110 30,72", "#F2EDE4")):
                 out.append('<polygon points="%s" fill="%s"/>' % (
                     " ".join("%g,%g" % (x + float(px_) * s, y + float(py_) * s) for px_, py_ in
-                             (pt.split(",") for pt in pts.split(" "))), fill))
+                             (pt.split(",") for pt in pts.split(" "))), self.cover_fill(fill)))
         else:                                # none: a sign in the icon's colour (the radio's, on the player)
             c = self.rgb(e.color)
             out.append('<circle cx="%g" cy="%g" r="%g" fill="none" stroke="%s" stroke-width="%g"/>' %
@@ -3969,7 +4085,7 @@ class _Mock:
         bg = self.state(e, "bg", flags, e.bg)
         if bg is not None:
             out.append(self.rect(x, y, w, h, self.rgb(bg), r))
-        if "cover" in flags:
+        if "cover" in flags and not cover_inks(self.t):      # (covers in two colours: no blurred colours, its bg alone)
             sigma = math.sqrt(16 * (2 * e.blur * e.blur + 2 * e.blur) / 3.0 + 4)
             self.clip += 1
             cid, fid = "clip%d" % self.clip, "blur%d" % self.clip
@@ -4074,9 +4190,31 @@ class _Mock:
             return (x + (w - d if e.direction == "left" else d if e.direction == "right" else w // 2),
                     y + (h - d if e.direction == "up" else d if e.direction == "down" else h // 2))
         pictures = e.bar_image or e.bar_bg
+        if e.style == "wave":                # the song's waveform: a made-up one here (each song has its own)
+            n = wave_bars(e.bars, e.gap, w)
+            bw = max(1, (w - (n - 1) * e.gap) // n)
+            x0 = x + (w - (bw * n + e.gap * (n - 1))) // 2
+            cut = x + (w * at // most if most > 0 else 0)
+            low, seed = min(h, 2), 7
+            for b in range(n):
+                seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+                t = b / max(1, n - 1)
+                shape = 0.35 + 0.65 * abs(math.sin(t * 9.4)) * (0.55 + 0.45 * math.sin(t * 3.1 + 1.0) ** 2)
+                level = min(1.0, max(0.05, shape * (0.7 + 0.3 * (seed >> 16) / 32767.0)))
+                tall = low + int((h - low) * level)
+                if (h - tall) & 1:
+                    tall += 1 if tall < h else -1
+                bx, by = x0 + b * (bw + e.gap), y + (h - tall) // 2
+                if bx + bw <= cut or bx >= cut:
+                    out.append(self.rect(bx, by, bw, tall, self.rgb(ink_c if bx + bw <= cut else rest_c)))
+                else:                        # the bar the song is in: cut where it has got to
+                    out.append(self.rect(bx, by, cut - bx, tall, self.rgb(ink_c)))
+                    out.append(self.rect(cut, by, bx + bw - cut, tall, self.rgb(rest_c)))
         # (a level bar's peak, peak = yes: the moment of music the mock-up shows, its peak a little above it)
         pk = min(most, at + 12) if e.peak and e.source.startswith("level") and at > 0 else 0
-        if not pictures and (e.style == "segments" or (e.style == "theme" and self.t.get("progress") == "segments")):
+        if e.style == "wave":
+            pass                             # (drawn above: no track, no segments; its knob and marker below)
+        elif not pictures and (e.style == "segments" or (e.style == "theme" and self.t.get("progress") == "segments")):
             n = e.segments
             sw = max(1, (length - (n - 1) * e.gap) // n)
             lit = n * at // most if most > 0 else 0
@@ -4353,7 +4491,8 @@ class _Mock:
             for pts, fill in (("0,0 136,0 136,136 0,136", "#3A2A7A"), ("0,0 78,0 0,96", "#C8443A"),
                               ("136,136 40,136 136,52", "#E2B04A"), ("68,34 106,72 68,110 30,72", "#F2EDE4")):
                 out.append('<polygon points="%s" fill="%s"/>' % (" ".join(
-                    "%g,%g" % (x + float(a) * k, y + float(b) * k) for a, b in (pt.split(",") for pt in pts.split(" "))), fill))
+                    "%g,%g" % (x + float(a) * k, y + float(b) * k) for a, b in (pt.split(",") for pt in pts.split(" "))),
+                    self.cover_fill(fill)))
             out.append("</g>")
         else:
             ico = self.rgb(l.icon_color)
@@ -4440,7 +4579,7 @@ class _Mock:
 
     def sample_cover(self, k, x, y, s, r):
         """A made-up cover, s px at x, y: a square in one colour, a disc in another (sample k of eight)."""
-        a, b = self.SAMPLE_COVERS[k % len(self.SAMPLE_COVERS)]
+        a, b = (self.cover_fill(c) for c in self.SAMPLE_COVERS[k % len(self.SAMPLE_COVERS)])
         return (self.rect(x, y, s, s, a, r) + '<circle cx="%g" cy="%g" r="%g" fill="%s"/>' % (x + s / 2.0, y + s / 2.0, s * 0.3, b) +
                 '<circle cx="%g" cy="%g" r="%g" fill="%s"/>' % (x + s / 2.0, y + s / 2.0, max(1.0, s * 0.06), a))
 

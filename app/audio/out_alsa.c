@@ -46,6 +46,7 @@ typedef struct {
     int soft_tail;              /* a soft flush left a tail playing: an underrun after it is its end */
     uint32_t rng;               /* the dither's, for a deeper source on a 16-bit-only device */
     int no_history;             /* out_alsa_set_history(0): no copy kept (nothing calls flush_soft) */
+    int no_restart;             /* out_alsa_set_restart(0): an underrun is the caller's to recover from */
 } alsa_out_t;
 
 #define HIST_MAX_BYTES (256 * 1024)
@@ -203,12 +204,20 @@ static int a_open(void *ctx, const audio_format_t *fmt)
     sp.xfer_align = 1;
     unsigned long boundary = alsa_boundary(a->buffer);
     sp.boundary = boundary;
-    /* Zero each part of the ring as soon as it has played. Stopping (drain,
-     * underrun) is only noticed at the next period interrupt, and until then
-     * the DMA keeps going round the ring: without this it replays stale audio
-     * from a buffer ago, which you hear as a crackle at the end of a stream. */
-    sp.silence_threshold = 0;
-    sp.silence_size = boundary;
+    /* Silence after what's queued: once less than two periods are left, the
+     * period interrupt adds silence behind them, a period at a time. Stopping
+     * (drain, underrun) is only noticed at the next period interrupt, and
+     * until then the DMA keeps going round the ring: without silence there it
+     * replays stale audio from a buffer ago, which you hear as a crackle at
+     * the end of a stream.
+     * (Not silence_size = boundary, the whole ring zeroed as it plays: at
+     * every start, and after every rewind, the kernel then zeroes all of the
+     * queue that holds no audio in one go with interrupts off: 380-450 KB of
+     * uncached DMA memory, 3.9 ms measured on the H2. In USB DAC mode that
+     * was longer than the 4 ms of USB packets the port had queued, and its
+     * controller did not survive running dry.) */
+    sp.silence_threshold = a->period * 2;
+    sp.silence_size = a->period;
     if (ioctl(a->fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sp) || ioctl(a->fd, SNDRV_PCM_IOCTL_PREPARE)) {
         err = errno;
         fprintf(stderr, "alsa: sw_params/prepare: %s\n", strerror(err));
@@ -291,6 +300,11 @@ static long a_write(void *ctx, const int32_t *frames, long n)
             a->soft_tail = 0;                        /* (a soft flush's tail ran out first: not a gap) */
             pcmring_reset(&a->hist);
             a->lat_queued = 0;
+            if (a->no_restart) {
+                /* (prepared, not started: the next write would start it, and
+                 * that is the caller's to do when it is safe) */
+                return ioctl(a->fd, SNDRV_PCM_IOCTL_PREPARE) == 0 ? OUT_ALSA_UNDERRUN : -1;
+            }
             if (ioctl(a->fd, SNDRV_PCM_IOCTL_PREPARE) == 0) continue;
         }
         /* The start failing (EIO; the kernel's -ENOMEM when its DMA can't
@@ -298,7 +312,7 @@ static long a_write(void *ctx, const int32_t *frames, long n)
          * isn't the device gone: prepared again and retried a few times
          * before the engine is told (an unplugged DAC fails the prepare) */
         int e = errno;
-        if ((e == EIO || e == ENOMEM) && tries < 3 && a->flushes == flushes &&
+        if (!a->no_restart && (e == EIO || e == ENOMEM) && tries < 3 && a->flushes == flushes &&
             ioctl(a->fd, SNDRV_PCM_IOCTL_PREPARE) == 0) {
             fprintf(stderr, "alsa: write: %s, again\n", strerror(e));
             a->lat_queued = 0;                       /* (prepared: what was queued is gone) */
@@ -498,6 +512,17 @@ void out_alsa_destroy(void *ctx)
 void out_alsa_set_history(void *ctx, int on)
 {
     ((alsa_out_t *)ctx)->no_history = !on;
+}
+
+void out_alsa_set_restart(void *ctx, int on)
+{
+    ((alsa_out_t *)ctx)->no_restart = !on;
+}
+
+long out_alsa_start_frames(void *ctx)
+{
+    alsa_out_t *a = ctx;
+    return a->fd >= 0 && a->lat_queued < a->lat_thr ? (long)(a->lat_thr - a->lat_queued) : 0;
 }
 
 void out_alsa_set_tap(void *ctx, FILE *f)

@@ -365,6 +365,20 @@ void entry_empty(void)
     S.entry_ch = 0;
 }
 
+/* The typing screen opened on a name to change (L_RENAME), the cursor at its end wherever the last typing
+ * left it. Whose name: theme 1 the theme editor's; eq 1 a new EQ's, 2 the one being edited; neither, a
+ * playlist's (S.rename_id). name: typed over (NULL: S.entry holds it already, rename_load). The caller has
+ * seen that a level is free (stack_full), or made one. */
+void rename_open(const char *title, const char *name, int theme, int eq)
+{
+    if (name) snprintf(S.entry, sizeof S.entry, "%s", name);
+    S.rename_theme = theme;
+    S.rename_eq = eq;
+    S.entry_back = 0;
+    S.entry_ch = 0;
+    push_ui(L_RENAME, title, 0);
+}
+
 /* The lowest open level of a kind (its index in the stack), -1 if none is */
 int level_find(list_kind_t kind)
 {
@@ -522,9 +536,7 @@ void entry_finish(level_t *l)
         ui_toast("Joining...", 1500);
     } else if (S.rename_eq) {                      /* an EQ's name: a new one's, or the one being edited */
         char name[64];
-        const char *s = S.entry;
-        while (*s == ' ') s++;
-        snprintf(name, sizeof name, "%s", s);
+        entry_trimmed(name, sizeof name);
         for (size_t n = strlen(name); n && (name[n - 1] == ' ' || name[n - 1] == '.'); n--) name[n - 1] = '\0';   /* (the card drops them) */
         const char *self = S.rename_eq == 2 ? S.rename_eq_from : NULL;
         if (!name[0] || name[0] == '.') { ui_toast(name[0] ? "A name can't start with a dot" : "Type a name first", 1500); return; }
@@ -544,7 +556,7 @@ void entry_finish(level_t *l)
             snprintf(S.eqe_name, sizeof S.eqe_name, "%s", name);
             level_t *up = &S.stack[S.depth - 1];   /* the editor's title, and the list under it */
             if (up->kind == L_EQ_EDIT) snprintf(up->title, sizeof up->title, "%s", name);
-            S.eq_n = S.hooks.eq_list ? S.hooks.eq_list(S.eq_names, 64) : 0;
+            eq_names_load();
             ui_toast("EQ renamed", 1500);
         }
     } else if (S.rename_theme) {                   /* the theme editor's name */

@@ -16,6 +16,7 @@
  * fallen back).
  */
 #include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -273,9 +274,11 @@ int main(void)
             stop_job_t j = {.rd = rd, .now = 7, .gen = 7};
             pthread_t t;
             CHECK(pthread_create(&t, NULL, stop_job, &j) == 0);
-            /* (from at once to twice as long as a whole search takes) */
+            /* (from at once to twice as long as a whole search takes. The wait gives the processor
+             * away at each look: on one core, the H2's, a wait that spun took half of it from the
+             * search, which then needed twice its time and never finished first) */
             for (double end = now_s() + took * k / 20; now_s() < end && !__atomic_load_n(&j.done, __ATOMIC_ACQUIRE);)
-                continue;
+                sched_yield();
             __atomic_store_n(&j.now, 8, __ATOMIC_RELAXED);
             pthread_join(t, NULL);
             CHECKF(j.n == 0 ? j.r.n == 0 : same(&j.r, &whole), "stopped search: %d found (%d whole)", j.n, want);

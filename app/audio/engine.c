@@ -1049,13 +1049,7 @@ engine_t *engine_new(const audio_output_t *out)
     /* Priority inheritance: the UI thread holding the lock (engine_status)
      * runs at the playback thread's priority until it lets go, so a busy H2
      * can't hold playback up behind it. */
-    pthread_mutexattr_t ma;
-    pthread_mutexattr_init(&ma);
-#if defined(__linux__) && defined(PTHREAD_PRIO_INHERIT)
-    pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT);
-#endif
-    if (pthread_mutex_init(&e->mu, &ma)) pthread_mutex_init(&e->mu, NULL);
-    pthread_mutexattr_destroy(&ma);
+    mutex_init_pi(&e->mu);
     pthread_cond_init(&e->cv, NULL);
     e->spare_ms = ENGINE_PAUSE_SPARE_MS;
     if (pthread_create(&e->thread, NULL, run, e)) { free(e); return NULL; }
@@ -1100,6 +1094,8 @@ static void set_pending(pending_t *p, const char *path, int64_t id, float gain, 
     p->valid = 1;
 }
 
+static void engine_queue_next_gain(engine_t *e, const char *path, int64_t id, float gain);
+
 void engine_play(engine_t *e, const char *path, int64_t id) { engine_play_gain(e, path, id, 1.0f); }
 void engine_queue_next(engine_t *e, const char *path, int64_t id) { engine_queue_next_gain(e, path, id, 1.0f); }
 
@@ -1126,7 +1122,7 @@ void engine_play_at(engine_t *e, const char *path, int64_t id, float gain, uint3
     pthread_mutex_unlock(&e->mu);
 }
 
-void engine_queue_next_gain(engine_t *e, const char *path, int64_t id, float gain)
+static void engine_queue_next_gain(engine_t *e, const char *path, int64_t id, float gain)
 {
     engine_track_t t = {path, id, gain, 0};
     engine_queue_ahead(e, &t, path ? 1 : 0);

@@ -154,7 +154,7 @@ int lf_parse(const char *json, size_t len, int duration_s, char **text, size_t *
     int same = duration_s > 0 && theirs > 0 && theirs - duration_s <= SAME_S && duration_s - theirs <= SAME_S;
     if (same && (*text = member_text(root, "syncedLyrics", text_len))) return 1;
     if ((*text = member_text(root, "plainLyrics", text_len))) return 1;
-    return json_member(root, "instrumental", &v) && json_bool(v, 0) ? 2 : 0;
+    return json_get_bool(root, "instrumental", 0) ? 2 : 0;
 }
 
 int lf_pick_timed(const char *json, size_t len, const lf_song_t *s, char **text, size_t *text_len)

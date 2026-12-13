@@ -39,4 +39,13 @@ long long   json_int(json_t v, long long def);
 /* true/false (or 1/0); def otherwise. */
 int         json_bool(json_t v, int def);
 
+/* An object's member read in one step: json_member, then the reader above.
+ * json_get_string leaves out as it was when obj has no such member (callers
+ * set their default first) and gives -1; otherwise what json_string gives.
+ * json_get_int and json_get_bool: def when there is no such member, or it
+ * isn't a number (a true/false). */
+long        json_get_string(json_t obj, const char *name, char *out, size_t cap);
+long long   json_get_int(json_t obj, const char *name, long long def);
+int         json_get_bool(json_t obj, const char *name, int def);
+
 #endif

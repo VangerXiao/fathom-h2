@@ -1,0 +1,224 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Undertow's Now Playing, on the whole screen. The cover, 240 px, is centred at
+; the top with itself, blurred, at its sides, and the theme's dark lies over all
+; of it at one strength, so the cover shows through everywhere, dimmed. Over
+; that: the title, the artist in capitals, the album, the place in the queue
+; and the format (blue while it is bit-perfect), the song's bar as a waveform,
+; the times, and at the top the clock and the battery.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+header = hide
+
+[backdrop sides]
+blur = 7
+dim = 45
+bg = bg
+
+[cover art]
+x = 40
+y = 0
+size = 240
+radius = 0
+shadow = none
+pause = no
+bg = bg
+color = text_muted
+when = cover
+
+; Nothing to show (a station without a logo, a file without a cover): a
+; record's outline up where the cover would be clear, not Fathom's icon in the
+; cover's middle, which is under the words here.
+[image disc]
+x = 132
+y = 30
+file = disc.png
+when = active, !cover, !paused
+
+; One dark over the whole screen, 80 %: enough for the grey lines over a white
+; cover (4.1 to 1; the white 10.2). It was a gradient at first (80 at the top
+; line, 60 in the cover's middle, 80 from the album's line down), drawn with
+; two dithered pictures: their grain stopped where the flat part began, and
+; the owner chose one even dark over that.
+[box floor]
+x = 0
+y = 0
+w = 320
+h = 240
+bg = bg
+opacity = 80
+
+; The top line.
+[text clock]
+x = 14
+y = 2
+h = 24
+valign = middle
+text = {clock}
+font = meta
+color = text
+
+[text battery]
+right = 14
+y = 2
+h = 24
+valign = middle
+text = {battery}
+font = meta
+color = text
+color.low_battery = warning
+
+; (y = 4: the icons' ink is then on rows 8 to 20, centred on the digits' 9 to
+; 18; at 6 they sat 2 px low beside the clock and the battery)
+[icons status]
+y = 4
+left_of = battery
+color = text
+play_color = text
+
+; Paused: two bars over the cover, light grey with a thin medium-grey outline
+; (so a light cover doesn't hide them), half-way between the top line and the
+; title (the owner's place for them): the clock's digits end at row 19, the
+; title's capitals start at row 100, and the mark's 38 rows are centred on
+; row 60 between them. Nothing else is drawn there while paused (the
+; record's outline shows only while playing).
+[image pause]
+x = 143
+y = 41
+file = pause.png
+when = paused
+
+; The words.
+[text title]
+x = 16
+y = 96
+w = 288
+text = {title}
+font = title
+color = text
+overflow = scroll
+
+[text artist]
+x = 16
+y = 127
+w = 288
+text = {artist}
+font = meta
+case = upper
+letter_space = 1
+color = text_muted
+overflow = scroll
+when = artist
+
+; Nothing playing: what to do, in two lines, as written.
+[text hint]
+x = 16
+y = 127
+w = 288
+text = {artist}
+font = meta
+color = text_muted
+lines = 2
+when = !active
+
+[text album]
+x = 16
+y = 147
+w = 288
+text = {album}
+font = meta
+color = text_muted
+overflow = scroll
+
+; The place in the queue, the format, a favourite's heart.
+[text queue]
+x = 16
+y = 170
+w = 76
+text = {queue}
+font = meta
+color = text
+when = queue, !radio
+
+[text format]
+x = 100
+y = 170
+w = 180
+text = {codec} {bits}-bit / {rate} kHz
+font = meta
+color = text_muted
+color.bitperfect = signal
+when = bits, !radio
+
+[text format_lossy]
+x = 100
+y = 170
+w = 180
+text = {codec} / {rate} kHz
+font = meta
+color = text_muted
+when = active, !bits, !radio
+
+[text live]
+x = 16
+y = 170
+w = 264
+text = {state}
+font = meta
+case = upper
+letter_space = 1
+color = signal
+when = radio
+
+[image heart]
+right = 16
+y = 174
+file = heart.png
+when = favourite
+
+; The song's bar: its own waveform, blue as far as the song has got. A song
+; played for the first time is measured in its first seconds; until then
+; (and for an episode that is streamed, which is never measured) the bar is
+; a row of dots, blue as far as the song has got: nothing that could be
+; taken for a waveform. What is still to play, bars or dots, is to look like
+; the grey of the artist's line (the owner's choice; white at first). That
+; line is text_muted, #9BA4B0, but its thin letters are drawn at about half
+; strength on average (one pixel in ten at full), so solid bars in the same
+; colour looked lighter than the words. Hence a dimmer grey here, #78808C:
+; text_muted at about 3/4 strength over the dark. The marker stays white.
+[progress song]
+x = 12
+y = 194
+w = 296
+h = 20
+style = wave
+gap = 2
+color = signal
+bg = #78808C
+marker = yes
+marker_color = text
+when = active, !radio
+
+[text position]
+x = 14
+y = 216
+h = 22
+valign = middle
+text = {position}
+font = meta
+color = text_muted
+color.scrubbing = text
+when = active
+
+[text length]
+right = 14
+y = 216
+h = 22
+valign = middle
+text = {length}
+font = meta
+color = text_muted
+when = active, !radio

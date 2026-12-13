@@ -130,7 +130,7 @@ static void test_open_and_levelling(const char *dir)
     CHECK(before_calls == 1 && before_from == 0);
     CHECK(lib && library_scan(lib, music, NULL, NULL) == 5);
     library_close(lib);
-    CHECK(t_db_int(db, "PRAGMA user_version") == 16);
+    CHECK(t_db_int(db, "PRAGMA user_version") == 17);
 
     /* a column an upgrade would fill, emptied: an open of an up-to-date
      * library leaves it (it doesn't look) */
@@ -160,7 +160,7 @@ static void test_open_and_levelling(const char *dir)
     library_set_before_upgrade(NULL);
     CHECK(library_upgrade_needed(db) == 0);
     CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE sort IS NULL") == 0);
-    CHECK(t_db_int(db, "PRAGMA user_version") == 16);
+    CHECK(t_db_int(db, "PRAGMA user_version") == 17);
     library_close(lib);
     /* ...and one from 0.16.0 (8: the search text every word in a row, no index
      * of it) gets its search keys (name|artist|album) and their index, and
@@ -2235,7 +2235,7 @@ static void test_compilation(const char *dir)
                         "PRAGMA user_version=10") == SQLITE_OK);
     lib = library_open(db, art);
     CHECK(lib != NULL);
-    CHECK(t_db_int(db, "PRAGMA user_version") == 16);
+    CHECK(t_db_int(db, "PRAGMA user_version") == 17);
     CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE mtime=0") == 0);
     library_close(lib);
     /* ...and the same library without it (from 0.24.0): read again once */
@@ -2258,6 +2258,168 @@ static void test_compilation(const char *dir)
     library_close(lib);
     CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 70'") == 1);
     library_test_no_comp_merge(0);
+}
+
+/* The compilation flag is judged with the album's other songs: a compilation
+ * only with two artists at least. Taggers leave it on one artist's albums (on a
+ * few of their songs, even: found in a real library, 2026-12-10, whose album of
+ * 16 came out as 13 and 3 under Various Artists), and one artist's album stays
+ * that artist's, whole. A real one is merged though its track numbers clash
+ * (the flag says so; the rule for those without it would refuse), also when
+ * its second artist comes later, and a flagged song joins an album tagged
+ * "Various Artists". A library from before, which has the flagged songs under
+ * Various Artists whatever their album: read again once, their plays kept,
+ * and a favourite album still one. */
+static int write_flagged(const char *dir, const char *folder, const char *file, const char *artist,
+                         const char *album_artist, const char *album, int track, const char *flag)
+{
+    char path[700], tr[8];
+    snprintf(path, sizeof path, "%s/%s", dir, folder);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/%s/%s", dir, folder, file);
+    snprintf(tr, sizeof tr, "%d", track);
+    return t_write_flac(path, &(t_flac_t){.frames = 441, .tags = {{"TITLE", file}, {"ARTIST", artist},
+                                                                  {"ALBUMARTIST", album_artist}, {"ALBUM", album},
+                                                                  {"TRACKNUMBER", tr}, {"COMPILATION", flag}}});
+}
+
+static int64_t first_id(library_t *lib, lib_view_t v, const char *title);
+
+static void test_compilation_judged(const char *dir)
+{
+    char music[300], db[300], art[300], name[32];
+    library_test_no_comp_merge(1);                 /* (the flag's rule alone) */
+    snprintf(music, sizeof music, "%s/judged", dir);
+    mkdir(music, 0755);
+    for (int i = 1; i <= 5; i++) {                 /* one artist's, the flag on two songs beside their own album artist */
+        snprintf(name, sizeof name, "m%d.flac", i);
+        CHECK(write_flagged(music, "Mono", name, "Mono", "Mono", "Tapper 80", i, i >= 4 ? "1" : NULL) == 0);
+    }
+    for (int i = 1; i <= 3; i++) {                 /* one artist's, every song flagged, no album artist */
+        snprintf(name, sizeof name, "s%d.flac", i);
+        CHECK(write_flagged(music, "Solo", name, "Solo", NULL, "Tapper 81", i, "1") == 0);
+    }
+    CHECK(write_flagged(music, "Lead", "l1.flac", "Lead", NULL, "Tapper 82", 1, "1") == 0);   /* a guest: one artist's still */
+    CHECK(write_flagged(music, "Lead", "l2.flac", "Lead feat. Guest", NULL, "Tapper 82", 2, "1") == 0);
+    CHECK(write_flagged(music, "Uno", "u1.flac", "Uno", "Uno", "Tapper 83", 1, "1") == 0);    /* a real one, both track 1 */
+    CHECK(write_flagged(music, "Dos", "d1.flac", "Dos", "Dos", "Tapper 83", 1, "1") == 0);
+    snprintf(db, sizeof db, "%s/judged.db", dir);
+    snprintf(art, sizeof art, "%s/judged-art", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 12);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE comp=1") == 9);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title IN ('Tapper 80','Tapper 81','Tapper 82','Tapper 83')") == 4);
+    CHECK(t_db_int(db, "SELECT ntracks FROM albums WHERE title='Tapper 80'") == 5);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album_artist='Various Artists'"
+                       " AND album IN ('Tapper 80','Tapper 81','Tapper 82')") == 0);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums a JOIN artists r ON r.id=a.artist_id"
+                       " WHERE (a.title='Tapper 81' AND r.name='Solo') OR (a.title='Tapper 82' AND r.name='Lead')") == 2);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album='Tapper 83' AND album_artist='Various Artists'") == 2);
+    CHECK(t_db_int(db, "SELECT COUNT(DISTINCT album_id) FROM tracks WHERE album='Tapper 83'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM artists WHERE name='Various Artists'") == 1);
+
+    /* Tapper 81's second artist comes: the compilation it was. And a flagged song joins
+     * an album tagged Various Artists. */
+    t_sleep_ms(1100);
+    CHECK(write_flagged(music, "Other", "o4.flac", "Other", NULL, "Tapper 81", 4, "1") == 0);
+    CHECK(write_flagged(music, "Ann", "a1.flac", "Ann", "Various Artists", "Tapper 84", 1, NULL) == 0);
+    CHECK(write_flagged(music, "Bob", "b2.flac", "Bob", NULL, "Tapper 84", 2, "1") == 0);
+    lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 15);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album='Tapper 81' AND album_artist='Various Artists'") == 4);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 81'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(DISTINCT album_id) FROM tracks WHERE album='Tapper 84'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album_artist='Various Artists' AND album='Tapper 80'") == 0);
+
+    /* A library from before (16): Tapper 80's two flagged songs an album of their own under
+     * Various Artists (made here as it had them), that album a favourite, the songs played */
+    CHECK(t_db_exec(db,
+        "INSERT INTO albums(key, title, artist_id, ntracks) VALUES('various artists' || char(31) || 'tapper 80',"
+        " 'Tapper 80', (SELECT id FROM artists WHERE name='Various Artists'), 2);"
+        "UPDATE tracks SET album_artist='Various Artists', play_count=3,"
+        " album_id=(SELECT id FROM albums WHERE title='Tapper 80' AND ntracks=2) WHERE album='Tapper 80' AND comp=1;"
+        "INSERT INTO favs(kind, key, added) VALUES(1, 'various artists' || char(31) || 'tapper 80', 777);"
+        "INSERT OR REPLACE INTO meta(key, value) VALUES('comp_merged', 1);"
+        "PRAGMA user_version=16") == SQLITE_OK);
+    CHECK(library_upgrade_needed(db) > 0);
+    lib = library_open(db, art);
+    CHECK(lib != NULL);
+    CHECK(t_db_int(db, "PRAGMA user_version") == 17);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE mtime=0") == 10);   /* (every song under Various Artists) */
+    /* ...and the start after the update scans for them (the H2 scans at a start only for a reason:
+     * library_comps_pending; without one they waited for a rescan, found on the H2 2026-12-10) */
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM meta WHERE key IN ('comp_merged', 'scan_sig')") == 0);
+    library_test_no_comp_merge(0);
+    CHECK(library_comps_pending(lib));
+    library_test_no_comp_merge(1);
+    CHECK(library_scan(lib, music, NULL, NULL) == 15);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE mtime=0") == 0);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title='Tapper 80'") == 1);
+    CHECK(t_db_int(db, "SELECT ntracks FROM albums WHERE title='Tapper 80'") == 5);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album='Tapper 80' AND album_artist='Mono'") == 5);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album='Tapper 80' AND play_count=3") == 2);
+    int64_t alb = first_id(lib, LIB_ALBUMS, "Tapper 80");
+    CHECK(alb > 0 && library_fav(lib, LIB_FAV_ALBUM, alb));
+    CHECK(t_db_int(db, "SELECT added FROM favs WHERE key LIKE 'mono%'") == 777);
+    /* the real ones as they were */
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album_artist='Various Artists'"
+                       " AND album IN ('Tapper 81','Tapper 83','Tapper 84')") == 8);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums WHERE title IN ('Tapper 81','Tapper 83','Tapper 84')") == 3);
+    library_close(lib);
+    library_test_no_comp_merge(0);
+}
+
+/* A flagged file with no album artist, split by a sheet that names no performer for
+ * the album: its tracks' performers say whose it is. Two of them: Various Artists
+ * (it was the file's own artist's unless flagged). One: that performer's. */
+static void test_compilation_sheet(const char *dir)
+{
+    static const struct { const char *name, *album, *second; } S[] = {
+        {"mixed", "Tapper 85", "Bob"}, {"same", "Tapper 86", "Ann"},
+    };
+    char music[300], path[700], db[300], art[300];
+    snprintf(music, sizeof music, "%s/sheetcomp", dir);
+    mkdir(music, 0755);
+    for (int i = 0; i < 2; i++) {
+        snprintf(path, sizeof path, "%s/%s.flac", music, S[i].name);
+        CHECK(t_write_flac(path, &(t_flac_t){.frames = 44100 * 3, .tags = {{"TITLE", "Whole"}, {"ARTIST", "File Artist"},
+                                                                          {"COMPILATION", "1"}}}) == 0);
+        snprintf(path, sizeof path, "%s/%s.cue", music, S[i].name);
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL);
+        if (!f) return;
+        fprintf(f, "TITLE \"%s\"\nFILE \"%s.flac\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    PERFORMER \"Ann\"\n"
+                   "    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    PERFORMER \"%s\"\n"
+                   "    INDEX 01 00:01:00\n", S[i].album, S[i].name, S[i].second);
+        fclose(f);
+    }
+    snprintf(db, sizeof db, "%s/sheetcomp.db", dir);
+    snprintf(art, sizeof art, "%s/sheetcomp-art", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == 4);
+    library_close(lib);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE cue<>0 AND comp=1") == 4);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album='Tapper 85' AND album_artist='Various Artists'") == 2);
+    CHECK(t_db_int(db, "SELECT COUNT(DISTINCT album_id) FROM tracks WHERE album='Tapper 85'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE album='Tapper 86' AND COALESCE(album_artist,'')=''") == 2);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM albums a JOIN artists r ON r.id=a.artist_id"
+                       " WHERE a.title='Tapper 86' AND r.name='Ann' AND a.ntracks=2") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM artists WHERE name='File Artist'") == 0);
+
+    /* A library from before (16) with no song of a file under Various Artists (a sheet's
+     * tracks are left): nothing to read again, and no scan asked of the next start */
+    CHECK(t_db_exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES('comp_merged', 1);"
+                        "PRAGMA user_version=16") == SQLITE_OK);
+    lib = library_open(db, art);
+    CHECK(lib != NULL);
+    CHECK(t_db_int(db, "PRAGMA user_version") == 17);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM tracks WHERE mtime=0") == 0);
+    CHECK(t_db_int(db, "SELECT value FROM meta WHERE key='comp_merged'") == 1);
+    CHECK(t_db_int(db, "SELECT COUNT(*) FROM meta WHERE key='scan_sig'") == 1);
+    CHECK(!library_comps_pending(lib));
+    library_close(lib);
 }
 
 /* Compilations without the flag, as Swinsian can leave them: no album artist, a
@@ -3267,6 +3429,8 @@ int main(void)
     test_playlists_stopped(dir);
     test_check_and_import(dir);
     test_compilation(dir);
+    test_compilation_judged(dir);
+    test_compilation_sheet(dir);
     test_cue_guessed_mp3(dir);
     test_compilation_unflagged(dir);
     test_mp3_read_again(dir);

@@ -60,7 +60,13 @@ dac)
         echo 4 > $A/c_ssize                   # 32-bit samples: 24-bit audio is exact
         echo async > $A/c_sync                # the H2's clock leads (feedback)
         echo 3 > $A/c_hs_bint                 # a packet every 0.5 ms (every 125 us is too
-        echo 8 > $A/req_number                #   much for the X1000), 8 queued; 192 kHz fits
+                                              #   much for the X1000); 192 kHz fits
+        # 32 requests queued: 16 ms that the port's interrupt may come late
+        # before the controller runs out of descriptors, which it does not
+        # recover from (kernel patch 0038 restarts it: the computer sees the H2
+        # unplugged and plugged in). With 8, 4 ms, a DAC start was enough
+        # (2026-12-13). 25 KB of kernel memory while the port is a DAC.
+        echo 32 > $A/req_number
         echo 0 > $A/c_mute_present 2>/dev/null   # volume is the H2's own
         echo 0 > $A/c_volume_present 2>/dev/null
         echo 0 > $A/p_mute_present 2>/dev/null

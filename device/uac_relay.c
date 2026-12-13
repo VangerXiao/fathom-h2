@@ -18,6 +18,17 @@
  * The relay keeps the audio queued in the DAC near where it settled when the
  * stream started, by nudging that pitch, so the queue neither overflows nor
  * runs dry however long the music plays.
+ *
+ * The order things start in: the H2 locks up hard (interrupts off, the
+ * watchdog's reset 8 s later) when its DAC starts while the gadget's capture
+ * runs; a DAC already running when the capture starts is fine (found
+ * 2026-12-13: the capture was opened first, and out_alsa started the DAC
+ * again by itself after every underrun). So the DAC is opened first and
+ * started on silence, then the capture; while the computer's audio is late
+ * the DAC is topped up with silence, looked at every 5 ms, so that it never
+ * runs dry; and should it run dry anyway, the capture is closed before the
+ * DAC starts again (out_alsa_set_restart(0): its write reports the underrun
+ * instead of recovering from it).
  */
 #include "uac_relay.h"
 #include "core/clock.h"
@@ -118,7 +129,15 @@ static int find_card(void)
 
 /* ---- the capture side: kernel PCM ioctls, as out_alsa.c does ---- */
 
-/* Opens and starts the capture at `rate`: S32_LE stereo, 40 ms of buffer. */
+/* Opens and starts the capture at `rate`: S32_LE stereo, 40 ms of buffer.
+ * Periods of 5 ms, 8 of them; 2.5 ms and 16 above 96 kHz (u_audio: a period
+ * is at most a page, 4 KiB, the buffer at most 64 KiB).
+ * Refused, the buffer is asked for again at half the periods, down to
+ * u_audio's least (4), and only then at whatever the gadget gives. Until
+ * kernel patch 0039 u_audio's buffer was one contiguous block, 64 KiB at
+ * 176.4 and 192 kHz, which the H2 cannot always find after hours of use: the
+ * one fallback there was took "whatever", 5 ms of buffer, and audio was
+ * dropped (seen 2026-12-13: period 64, buffer 1024, an overrun in 3 s). */
 static int cap_open(int card, unsigned rate, unsigned *period)
 {
     char dev[32];
@@ -126,22 +145,25 @@ static int cap_open(int card, unsigned rate, unsigned *period)
     int fd = open(dev, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) { perror(dev); return -1; }
     struct snd_pcm_hw_params hp;
+    int fast = rate > 96000;
+    unsigned frames = (rate / (fast ? 400 : 200) + 7) & ~7u;
     int ok = 0;
-    for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+    /* (tests: FATHOM_UAC_PERIODS=8 starts at that many periods, =0 at "whatever") */
+    const char *first = getenv("FATHOM_UAC_PERIODS");
+    for (unsigned periods = first ? (unsigned)atoi(first) : fast ? 16 : 8; !ok; periods = periods > 4 ? periods / 2 : 0) {
         hp_any(&hp);
         hp_mask_set(&hp, SNDRV_PCM_HW_PARAM_ACCESS, SNDRV_PCM_ACCESS_RW_INTERLEAVED);
         hp_mask_set(&hp, SNDRV_PCM_HW_PARAM_FORMAT, SNDRV_PCM_FORMAT_S32_LE);
         hp_mask_set(&hp, SNDRV_PCM_HW_PARAM_SUBFORMAT, SNDRV_PCM_SUBFORMAT_STD);
         hp_int_set(&hp, SNDRV_PCM_HW_PARAM_CHANNELS, 2);
         hp_int_set(&hp, SNDRV_PCM_HW_PARAM_RATE, rate);
-        if (attempt == 0) {          /* else whatever the gadget's buffer allows */
-            /* u_audio: periods of at most a page (4 KiB), at most 64 KiB in all.
-             * 5 ms periods, 8 of them; 2.5 ms and 16 above 96 kHz: 40 ms either way. */
-            int fast = rate > 96000;
-            hp_int_set(&hp, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, (rate / (fast ? 400 : 200) + 7) & ~7u);
-            hp_int_set(&hp, SNDRV_PCM_HW_PARAM_PERIODS, fast ? 16 : 8);
+        if (periods) {
+            hp_int_set(&hp, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, frames);
+            hp_int_set(&hp, SNDRV_PCM_HW_PARAM_PERIODS, periods);
         }
         ok = ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hp) == 0;
+        if (ok || !periods) break;
+        fprintf(stderr, "usb dac: capture buffer of %u periods refused (%s): a smaller one\n", periods, strerror(errno));
     }
     if (!ok) {
         fprintf(stderr, "usb dac: capture %u Hz: %s\n", rate, strerror(errno));
@@ -178,6 +200,10 @@ typedef struct {
     audio_output_t out;
     int out_ok, out_open;
     int32_t *buf;
+    int32_t *zero;                  /* silence: to start the DAC, and to top it up */
+    long zero_n;                    /* ...frames of it */
+    long low;                       /* fewer frames than this queued in the DAC: topped up */
+    unsigned fills;                 /* top-ups since the stream opened */
     uint32_t used;                  /* OR of the samples since the last look: which bits carry audio */
     uint32_t next_bits;
     FILE *tap;                      /* tests: /tmp/fathom-usbdac-tap exists */
@@ -220,6 +246,30 @@ static void stream_close(relay_state_t *s)
     }
     free(s->buf);
     s->buf = NULL;
+    free(s->zero);
+    s->zero = NULL;
+}
+
+/* The DAC started on silence: only with the capture closed (see the top). */
+static int dac_start(relay_state_t *s)
+{
+    long n = out_alsa_start_frames(s->out.ctx);
+    while (n > 0) {
+        long k = n < s->zero_n ? n : s->zero_n;
+        if (s->out.write(s->out.ctx, s->zero, k) < 0) return -1;
+        n -= k;
+    }
+    return 0;
+}
+
+/* The computer's audio is late and the DAC's queue is low: 20 ms of silence,
+ * so that it doesn't run dry and stop. The write's result (below 0: it ran
+ * dry all the same, or failed); 0 when there was nothing to do. */
+static long dac_top_up(relay_state_t *s)
+{
+    if (s->out.delay(s->out.ctx) >= s->low) return 0;
+    if (!s->fills++) fprintf(stderr, "usb dac: the computer's audio is late: silence to the DAC meanwhile\n");
+    return s->out.write(s->out.ctx, s->zero, s->low);
 }
 
 static void stream_open(relay_state_t *s, unsigned rate)
@@ -232,15 +282,22 @@ static void stream_open(relay_state_t *s, unsigned rate)
     s->fill_n = 0;
     set_pitch(s, 0);
     if (!rate) return;
-    s->cap = cap_open(s->card, rate, &s->period);
-    if (s->cap < 0) return;
-    s->buf = malloc((size_t)s->period * 2 * sizeof(int32_t));
+    /* the DAC first, running on silence before the capture starts */
     audio_format_t fmt = {0};
     fmt.rate = rate;
     fmt.channels = 2;
     fmt.bits = 32;
-    s->out_open = s->buf && s->out_ok && s->out.open(s->out.ctx, &fmt) == 0;
-    if (!s->out_open) { stream_close(s); return; }
+    s->out_open = s->out_ok && s->out.open(s->out.ctx, &fmt) == 0;
+    if (!s->out_open) return;
+    s->low = (long)(rate / 50);                     /* 20 ms */
+    s->fills = 0;
+    long start = out_alsa_start_frames(s->out.ctx);
+    s->zero_n = start > s->low ? start : s->low;
+    s->zero = calloc((size_t)s->zero_n * 2, sizeof(int32_t));
+    if (!s->zero || dac_start(s)) { stream_close(s); return; }
+    s->cap = cap_open(s->card, rate, &s->period);
+    if (s->cap >= 0) s->buf = malloc((size_t)s->period * 2 * sizeof(int32_t));
+    if (!s->buf) { stream_close(s); return; }
     /* Bit-perfect checks (tools/usbdac): what the DAC gets, as it gets it */
     if (access("/tmp/fathom-usbdac-tap", F_OK) == 0 && (s->tap = fopen("/tmp/fathom-usbdac.raw", "wbe"))) {
         out_alsa_set_tap(s->out.ctx, s->tap);
@@ -258,7 +315,13 @@ static void steer(relay_state_t *s)
     s->fill_sum = 0;
     s->fill_n = 0;
     if (++s->settle < 4) return;                 /* the first 2 s: settling */
-    if (s->target < 0) { s->target = fill; return; }
+    if (s->target < 0) {
+        /* (never held closer to empty than twice the level a top-up comes at:
+         * a queue settled just above it would dip under it now and then, each
+         * time 20 ms of silence in the music) */
+        s->target = fill < 2 * s->low ? 2 * s->low : fill;
+        return;
+    }
     double err_ms = (double)(fill - s->target) * 1000.0 / s->rate;
     /* more queued than wanted: the computer is ahead, ask it for less */
     s->integ -= 1.0 * err_ms;
@@ -281,6 +344,7 @@ static void *relay_main(void *arg)
     s.next_rate = s.next_steer = s.next_bits = clock_ms32();
     s.out_ok = out_alsa_create(&s.out, r->dac_dev) == 0;
     if (s.out_ok) out_alsa_set_history(s.out.ctx, 0);   /* (it never fades: no copy of its queue) */
+    if (s.out_ok) out_alsa_set_restart(s.out.ctx, 0);   /* (the DAC is started here only, the capture closed) */
     if (!s.out_ok) fprintf(stderr, "usb dac: no DAC at %s\n", r->dac_dev);
 
     while (!r->stop) {
@@ -337,8 +401,17 @@ static void *relay_main(void *arg)
         }
         if (s.cap < 0) { sleep_ms(100); continue; }
 
+        /* The DAC kept running while the computer's audio is late. Run dry all
+         * the same (or the write failed): everything closed, the capture first,
+         * and opened again in order at the next rate check. */
+        if (dac_top_up(&s) < 0) {
+            fprintf(stderr, "usb dac: the DAC stopped: starting again\n");
+            stream_close(&s);
+            s.rate = UINT_MAX;
+            continue;
+        }
         struct pollfd pf = {.fd = s.cap, .events = POLLIN};
-        if (poll(&pf, 1, 100) <= 0) continue;
+        if (poll(&pf, 1, 5) <= 0) continue;
         struct snd_xferi x = {.buf = s.buf, .frames = s.period};
         if (ioctl(s.cap, SNDRV_PCM_IOCTL_READI_FRAMES, &x)) {
             if (errno == EPIPE && !ioctl(s.cap, SNDRV_PCM_IOCTL_PREPARE) &&
@@ -357,7 +430,7 @@ static void *relay_main(void *arg)
             continue;
         }
         if (x.result <= 0) continue;
-        if (s.out.write(s.out.ctx, s.buf, (long)x.result) < 0) {
+        if (s.out.write(s.out.ctx, s.buf, (long)x.result) < 0) {    /* (run dry: as above) */
             stream_close(&s);
             s.rate = UINT_MAX;
             continue;

@@ -1,0 +1,32 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Undertow's Home: one list across the screen, five rows, the selected one on
+; the rounded bar the other lists have.
+[layout]
+format = 1
+
+[screen]
+bg = bg
+
+[list]
+rows = 5
+gap = 2
+margin = 8
+bottom = 24
+font = body
+color = text
+icon_color = text_muted
+mark_color = signal
+selected_color = select_fg
+
+[selection]
+style = pill
+bg = select_bg
+radius = 8
+
+[scrollbar]
+color = text_muted
+opacity = 60
+w = 3
+right = 2
+radius = 2

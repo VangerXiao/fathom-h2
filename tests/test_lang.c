@@ -88,6 +88,47 @@ int main(void)
     CHECK(lang_load(NULL) == 0 && !strcmp(tr("Settings"), "Settings") && lang_count() == 0);
     CHECK(lang_load("/nonexistent/x.txt") == -1 && !strcmp(tr("Settings"), "Settings"));
 
+    /* ---- a key's name in a hint: its brackets become the marks the labels colour between ---- */
+    {
+        char k[] = "<Play> or <Back>: done. <Menu>, <Prev>, <Next>, hold <Power>";
+        size_t len = strlen(k);
+        CHECK(keys_mark(k) == 6 && strlen(k) == len);
+        CHECK_STR(k, "\x01Play\x02 or \x01" "Back\x02: done. \x01Menu\x02, \x01Prev\x02, \x01Next\x02, hold \x01Power\x02");
+        CHECK(keys_mark(k) == 0);                          /* (marked already: nothing more) */
+        /* anything else in brackets is somebody's text, and stays */
+        char not[] = "<Untitled> a < b > c <Play <play> <Player> <> <Play >Back> 1<2";
+        char was[sizeof not];
+        memcpy(was, not, sizeof not);
+        CHECK(keys_mark(not) == 0 && !strcmp(not, was));
+        char end[] = "<Play", empty[] = "";
+        CHECK(keys_mark(end) == 0 && keys_mark(empty) == 0);
+
+        /* tr_keys: the translation, marked; the same text each time */
+        const char *a = tr_keys("<Play>: 7 days"), *b = tr_keys("<Play>: 7 days");
+        CHECK_STR(a, "\x01Play\x02: 7 days");
+        CHECK(a == b);
+        const char *plain = "Nothing queued after this track";
+        CHECK(tr_keys(plain) == plain);                    /* (no key in it: as tr gives it) */
+        const char *other_brackets = "<Untitled>";
+        CHECK(tr_keys(other_brackets) == other_brackets);
+        CHECK(tr_keys(NULL) == NULL && !strcmp(tr_keys(""), ""));
+        static char longer[700];                           /* longer than a hint is: left as it is */
+        memset(longer, 'a', sizeof longer - 1);
+        memcpy(longer + 10, "<Play>", 6);
+        CHECK(tr_keys(longer) == longer);
+        /* a language's line keeps the brackets on both sides, and its translation is marked */
+        FILE *kf = fopen(path, "w");
+        fputs("<Play>: 7 days = <Play>: 7 d\xC3\xAD" "as\n<Back>: done = Listo: <Back>\n", kf);
+        fclose(kf);
+        CHECK(lang_load(path) == 0);
+        CHECK_STR(tr_keys("<Play>: 7 days"), "\x01Play\x02: 7 d\xC3\xAD" "as");
+        CHECK_STR(tr_keys("<Back>: done"), "Listo: \x01" "Back\x02");
+        CHECK_STR(tr("<Play>: 7 days"), "<Play>: 7 d\xC3\xAD" "as");      /* (tr itself: untouched) */
+        CHECK_STR(tr_keys("<Menu>: Move"), "\x01Menu\x02: Move");     /* (no line for it: English, marked) */
+        CHECK(lang_load(NULL) == 0);
+        CHECK(tr_keys("<Play>: 7 days") == a);             /* English again: the text kept from before */
+    }
+
     unlink(path);
     unlink(other);
     rmdir(dir);

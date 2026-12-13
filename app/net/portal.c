@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Additional terms under GPLv3 section 7: see LICENSE. */
 #include "net/portal.h"
+#include "core/clock.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -103,18 +104,11 @@ portal_t portal_verdict(const char *resp, size_t n)
     return PORTAL_SIGNIN;                                /* another page in its place */
 }
 
-static long now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
 /* Waits for fd to be ready for events until deadline: 1 if it is */
-static int wait_for(int fd, short events, long deadline)
+static int wait_for(int fd, short events, int64_t deadline)
 {
     for (;;) {
-        long left = deadline - now_ms();
+        int64_t left = deadline - clock_ms();
         if (left <= 0) return 0;
         struct pollfd pf = {.fd = fd, .events = events};
         int r = poll(&pf, 1, (int)left);
@@ -125,7 +119,7 @@ static int wait_for(int fd, short events, long deadline)
 
 portal_t portal_check(int timeout_ms)
 {
-    long deadline = now_ms() + timeout_ms;
+    int64_t deadline = clock_ms() + timeout_ms;
     struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *ai = NULL;
     if (getaddrinfo(PORTAL_HOST, "80", &hints, &ai) != 0 || !ai) return PORTAL_UNKNOWN;
     int fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);

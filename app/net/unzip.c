@@ -15,11 +15,6 @@
 #define CHUNK 16384
 
 
-static int read_at(FILE *f, uint64_t off, void *buf, size_t n)
-{
-    return fseeko(f, (off_t)off, SEEK_SET) == 0 && fread(buf, 1, n, f) == n ? 0 : -1;
-}
-
 int zip_open(zip_t *z, const char *path)
 {
     memset(z, 0, sizeof *z);
@@ -31,7 +26,7 @@ int zip_open(zip_t *z, const char *path)
      * has a comment (up to 64 KB) after it. */
     size_t tail = z->file_size < 22 + 65535 ? (size_t)z->file_size : 22 + 65535;
     unsigned char *b = malloc(tail);
-    if (!b || read_at(z->f, z->file_size - tail, b, tail)) { free(b); goto fail; }
+    if (!b || file_read_at(z->f, z->file_size - tail, b, tail)) { free(b); goto fail; }
     long at = -1;
     for (long i = (long)tail - 22; i >= 0; i--)
         if (b[i] == 'P' && b[i + 1] == 'K' && b[i + 2] == 5 && b[i + 3] == 6 &&
@@ -72,7 +67,7 @@ int zip_next(zip_t *z, zip_entry_t *e)
     if (!z->f) return -1;
     if (z->seen >= z->n) return 0;
     unsigned char h[46];
-    if ((uint64_t)z->next + 46 > (uint64_t)z->cd_off + z->cd_size || read_at(z->f, z->next, h, 46) ||
+    if ((uint64_t)z->next + 46 > (uint64_t)z->cd_off + z->cd_size || file_read_at(z->f, z->next, h, 46) ||
         le32(h) != 0x02014b50)
         return -1;
     memset(e, 0, sizeof *e);
@@ -99,7 +94,7 @@ int zip_extract(zip_t *z, const zip_entry_t *e, zip_sink_fn sink, void *ctx, con
     unsigned char h[30];
     if (!z->f || (e->flags & 1) || (e->method != 0 && e->method != 8)) return -1;   /* encrypted, or unknown */
     if (e->csize == 0xFFFFFFFF || e->usize == 0xFFFFFFFF) return -1;               /* zip64 */
-    if (read_at(z->f, e->local_off, h, 30) || le32(h) != 0x04034b50) return -1;
+    if (file_read_at(z->f, e->local_off, h, 30) || le32(h) != 0x04034b50) return -1;
     /* The sizes and CRC come from the central directory: a local header may
      * leave them to a descriptor after the data (flag bit 3). */
     uint64_t data = (uint64_t)e->local_off + 30 + le16(h + 26) + le16(h + 28);

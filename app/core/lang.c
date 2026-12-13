@@ -3,7 +3,10 @@
 /* Translations of the UI (lang.h): an open-addressing hash table over one
  * buffer holding the file's text. */
 #include "core/lang.h"
+#include "core/fsafe.h"
 #include "core/hash.h"
+#include "core/intern.h"
+#include "core/path.h"
 #include "core/utf8.h"
 
 #include <dirent.h>
@@ -55,21 +58,10 @@ int lang_load(const char *path)
 {
     clear();
     if (!path || !*path) return 0;
-    FILE *f = fopen(path, "rbe");
-    if (!f) return -1;
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (len < 0 || len > 1 << 20 || !(L.buf = malloc((size_t)len + 1)) ||
-        fread(L.buf, 1, (size_t)len, f) != (size_t)len) {
-        fclose(f);
-        clear();
-        return -1;
-    }
-    fclose(f);
-    L.buf[len] = '\0';
+    size_t len = 0;
+    if (!(L.buf = file_read_all(path, 1 << 20, &len, NULL))) return -1;
     size_t lines = 1;
-    for (long i = 0; i < len; i++) lines += L.buf[i] == '\n';
+    for (size_t i = 0; i < len; i++) lines += L.buf[i] == '\n';
     for (L.cap = 16; L.cap < lines * 2; L.cap *= 2) {}
     L.key = calloc(L.cap, sizeof *L.key);
     L.val = calloc(L.cap, sizeof *L.val);
@@ -105,6 +97,39 @@ const char *tr(const char *en)
 }
 
 int lang_count(void) { return L.n; }
+
+/* ---------- the keys' names in hints ---------- */
+
+int keys_mark(char *s)
+{
+    static const char *const names[] = {"Play", "Back", "Menu", "Prev", "Next", "Power"};
+    int n = 0;
+    for (char *p = strchr(s, '<'); p; p = strchr(p + 1, '<'))
+        for (size_t k = 0; k < sizeof names / sizeof names[0]; k++) {
+            size_t len = strlen(names[k]);
+            if (strncmp(p + 1, names[k], len) || p[1 + len] != '>') continue;
+            p[0] = KEY_MARK_ON;
+            p[1 + len] = KEY_MARK_OFF;
+            p += len + 1;
+            n++;
+            break;
+        }
+    return n;
+}
+
+const char *tr_keys(const char *en)
+{
+    static intern_t *kept;
+    const char *v = tr(en);
+    char buf[512];
+    size_t n = v ? strlen(v) : 0;
+    if (!n || n >= sizeof buf || !memchr(v, '<', n)) return v;
+    memcpy(buf, v, n + 1);
+    if (!keys_mark(buf)) return v;
+    if (!kept) kept = intern_new();
+    uint32_t id = kept ? intern_id(kept, buf) : 0;
+    return id ? intern_str(kept, id) : v;
+}
 
 void lang_fill(char *out, size_t cap, const char *fmt, const char *a, const char *b)
 {
@@ -142,7 +167,7 @@ int lang_list(const char *dir, char names[][64], int max)
     struct dirent *e;
     while ((e = readdir(d)) && n < max) {
         size_t len = strlen(e->d_name);
-        if (e->d_name[0] == '.' || len < 5 || len - 4 > 63 || strcasecmp(e->d_name + len - 4, ".txt")) continue;
+        if (e->d_name[0] == '.' || !path_ends_ci(e->d_name, ".txt") || len - 4 > 63) continue;
         snprintf(names[n], 64, "%.*s", (int)(len - 4), e->d_name);
         n++;
     }

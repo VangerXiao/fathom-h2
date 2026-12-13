@@ -2,7 +2,7 @@
 
 # Fathom
 
-Latest version: [0.27.0](https://github.com/raparc0r/fathom-h2/releases/tag/v0.27.0) released December 9th 2026
+Latest version: [0.28.0](https://github.com/raparc0r/fathom-h2/releases/tag/v0.28.0) released December 13th 2026
 
 [Features](#features) · [Themes](#themes) · [Compatibility](#compatibility) · [Installing](#installing) · [Navigation](#navigation) · [Licence](#licence) · [How it was made](#how-it-was-made)
 
@@ -56,7 +56,7 @@ I recommend you check it out: [rockbox.org](https://www.rockbox.org).
 - **Stereo width**, from mono to twice as wide.
 - **A better shuffle.** It spreads songs across artists and albums, and plays what you
   haven't heard in a while first. Shuffle songs, or whole albums, each played in order.
-- **Themes**: use one of the eight built-in themes (one of them an old cassette player, one a
+- **Themes**: use one of the nine built-in themes (one of them an old cassette player, one a
   1990s hi-fi receiver, one in words alone, one a terminal), or make your own
   on the H2 itself, or with an AI assistant: give it the theme kit
   (`fathom-theme-kit-VERSION.zip`, beside each release's download).
@@ -72,7 +72,7 @@ I recommend you check it out: [rockbox.org](https://www.rockbox.org).
 
 ## Themes
 
-The eight themes that come with Fathom: Now Playing, Home and Albums in each.
+The nine themes that come with Fathom: Now Playing, Home and Albums in each.
 
 **Side B**: an old portable cassette player.
 
@@ -89,6 +89,10 @@ The eight themes that come with Fathom: Now Playing, Home and Albums in each.
 **Nocturne**: words alone, no covers or icons.
 
 ![Nocturne: Now Playing, Home and Albums](screenshots/theme-nocturne.png)
+
+**Undertow**: the cover across the screen, the song's bar as its waveform.
+
+![Undertow: Now Playing, Home and Albums](screenshots/theme-undertow.png)
 
 **Studio Mint**: Fathom's own look.
 

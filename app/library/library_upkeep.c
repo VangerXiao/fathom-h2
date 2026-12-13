@@ -170,19 +170,35 @@ int64_t library_upgrade_needed(const char *db_path)
 static int g_test_check_rc;
 void library_test_check_fails(int sqlite_rc) { g_test_check_rc = sqlite_rc; }
 
+/* SQLite's own check of a database, read through (PRAGMA quick_check(1)): 1
+ * sound, 0 damaged, -1 that can't be told (the check didn't run, or gave no
+ * word). *rc goes in as SQLITE_OK, or as a result to take without running it
+ * (an open that failed, a test's), and comes out as the check's; *word is
+ * what it said, good while *q is (the caller finalizes it: SQLite's message
+ * for a failure is read before that). Which of the three a caller counts as
+ * damaged, and what it says, are its own. */
+static int quick_check(sqlite3 *db, sqlite3_stmt **q, int *rc, const char **word)
+{
+    if (*rc == SQLITE_OK) *rc = sqlite3_prepare_v2(db, "PRAGMA quick_check(1)", -1, q, NULL);
+    if (*rc == SQLITE_OK) *rc = sqlite3_step(*q);
+    *word = *rc == SQLITE_ROW ? (const char *)sqlite3_column_text(*q, 0) : NULL;
+    if (*rc == SQLITE_ROW) return *word ? !strcmp(*word, "ok") : -1;
+    return *rc == SQLITE_CORRUPT || *rc == SQLITE_NOTADB ? 0 : -1;
+}
+
 int library_check(library_t *lib)
 {
     sqlite3_stmt *q = NULL;
+    const char *r;
     int ok = 0, told = 1;
     double t0 = clock_fsec();
-    int rc = g_test_check_rc ? g_test_check_rc : sqlite3_prepare_v2(lib->db, "PRAGMA quick_check(1)", -1, &q, NULL);
-    if (rc == SQLITE_OK) rc = sqlite3_step(q);
+    int rc = g_test_check_rc;
+    int sound = quick_check(lib->db, &q, &rc, &r);
     g_test_check_rc = 0;
     if (rc == SQLITE_ROW) {
-        const char *r = (const char *)sqlite3_column_text(q, 0);
-        ok = r && !strcmp(r, "ok");
+        ok = sound == 1;
         if (!ok) fprintf(stderr, "library: damaged: %.200s\n", r ? r : "?");
-    } else if (rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB) {
+    } else if (sound == 0) {
         fprintf(stderr, "library: damaged: %s\n", sqlite3_errmsg(lib->db));
     } else {
         /* The check itself didn't run (no memory just then, a read the card
@@ -410,14 +426,9 @@ int library_file_damaged(const char *db_path)
 {
     sqlite3 *o = NULL;
     sqlite3_stmt *q = NULL;
-    int damaged = 0;
+    const char *r;
     int rc = sqlite3_open_v2(db_path, &o, SQLITE_OPEN_READONLY, NULL);
-    if (rc == SQLITE_OK) rc = sqlite3_prepare_v2(o, "PRAGMA quick_check(1)", -1, &q, NULL);
-    if (rc == SQLITE_OK) rc = sqlite3_step(q);
-    if (rc == SQLITE_ROW) {
-        const char *r = (const char *)sqlite3_column_text(q, 0);
-        damaged = r && strcmp(r, "ok") != 0;
-    } else damaged = rc == SQLITE_NOTADB || rc == SQLITE_CORRUPT;
+    int damaged = quick_check(o, &q, &rc, &r) == 0;
     sqlite3_finalize(q);
     sqlite3_close(o);
     return damaged;

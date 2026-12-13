@@ -185,8 +185,6 @@ void library_test_rebuild_groups(library_t *lib);
 void library_test_groups_plain(int on);
 /* Tests: compilations without the flag not looked for (a library from before they were). */
 void library_test_no_comp_merge(int on);
-/* Tools: the compilations-without-the-flag pass alone, as a library from before gets it (songs changed, or -1). */
-int library_test_comp_merge(library_t *lib);
 /* (tests) 0: a first scan makes its groups afterwards, all at once, as it did before (1: as each song is added) */
 void library_test_groups_direct(int on);
 /* tests: what reads the FAT (NULL: fatwalk(), fatwalk.h) */

@@ -71,6 +71,57 @@ int main(void)
         CHECKF(theme_parse(ini, &p, err, sizeof err) != 0 && strstr(err, "[popup] bar_bg = red"), "a wrong popup bar colour: %s", err);
     }
 
+    /* [covers] style = dither: covers in two colours. Unless said, the lighter and the darker of
+     * text and bg, a dot of 1 px; said, a colour of [color] or #RRGGBB, a dot of 1 to 4; written
+     * back; wrong, refused; two colours too close, a failure of the theme's checks */
+    {
+        static const char head[] = "[theme]\nname = C\n";
+        static const char cols[] = "[color]\nbg = #101010\nsurface = #303030\ntext = #F0F0F0\ntext_muted = #B0B0B0\n"
+                                   "select_bg = #F0F0F0\nselect_fg = #101010\nsignal = #80D0FF\n";
+        static const char light[] = "[color]\nbg = #F0F0F0\nsurface = #D0D0D0\ntext = #101010\ntext_muted = #404040\n"
+                                    "select_bg = #101010\nselect_fg = #F0F0F0\nsignal = #004080\n";
+        char ini[1024];
+        theme_t p, q;
+        uint32_t li = 1, da = 1;
+        int dot = 0;
+        snprintf(ini, sizeof ini, "%s%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) == 0 && !p.covers.any && !theme_cover_inks(&p, &li, &da, &dot) && li == 1,
+               "no [covers]: covers as they are: %s", err);
+        CHECKF(theme_format(&p, text, sizeof text) > 0 && !strstr(text, "[covers]"), "no [covers] written for a theme without one");
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = dither\n%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) == 0 && theme_cover_inks(&p, &li, &da, &dot) && li == 0xF0F0F0 && da == 0x101010 && dot == 1,
+               "dither on a dark theme: text over bg: %s %06X %06X %d", err, (unsigned)li, (unsigned)da, dot);
+        CHECKF(theme_validate(&p, err, sizeof err) == 0, "it passes the checks: %s", err);
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = dither\n%s", head, light);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) == 0 && theme_cover_inks(&p, &li, &da, NULL) && li == 0xF0F0F0 && da == 0x101010,
+               "dither on a light theme: bg over text: %s", err);
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = dither\ndot = 3\nlight = signal\ndark = #000020\n%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) == 0 && theme_cover_inks(&p, &li, &da, &dot) && li == 0x80D0FF && da == 0x000020 && dot == 3,
+               "its own colours and dot: %s", err);
+        CHECKF(theme_format(&p, text, sizeof text) > 0 && theme_parse(text, &q, err, sizeof err) == 0 && q.covers.any && q.covers.dither &&
+               q.covers.dot == 3 && q.covers.role_light == p.covers.role_light && q.covers.role_light > 0 && q.covers.dark == 0x000020,
+               "[covers] written back: %s", err);
+        /* tones = 2 to 6: the picture cut down to a few tones (all, or not said: every one); written back */
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = dither\ntones = 4\n%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) == 0 && p.covers.tones == 4 && theme_format(&p, text, sizeof text) > 0 &&
+               theme_parse(text, &q, err, sizeof err) == 0 && q.covers.tones == 4, "tones kept and written back: %s", err);
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = dither\ntones = all\n%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) == 0 && p.covers.tones == 0, "tones = all: %s", err);
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = dither\ntones = 1\n%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) != 0 && strstr(err, "[covers] tones = 1"), "a wrong number of tones: %s", err);
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = plain\ndot = 2\n%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) == 0 && p.covers.any && !theme_cover_inks(&p, NULL, NULL, NULL), "style = plain: %s", err);
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = halftone\n%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) != 0 && strstr(err, "[covers] style = halftone"), "a wrong style: %s", err);
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = dither\ndot = 9\n%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) != 0 && strstr(err, "[covers] dot = 9"), "a wrong dot: %s", err);
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = dither\nlight = pale\n%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) != 0 && strstr(err, "[covers] light = pale"), "a wrong colour: %s", err);
+        snprintf(ini, sizeof ini, "%s[covers]\nstyle = dither\nlight = #303030\n%s", head, cols);
+        CHECKF(theme_parse(ini, &p, err, sizeof err) == 0 && theme_validate(&p, err, sizeof err) > 0 && strstr(err, "[covers] light on dark"),
+               "two colours too close: %s", err);
+    }
+
     /* a file saved with a byte-order mark (Notepad's "UTF-8") reads the same: its
      * first line was "not key = value", and the theme refused */
     CHECKF(theme_format(&t, text, sizeof text) > 0, "format");
@@ -100,6 +151,20 @@ int main(void)
         for (uint32_t c = 0; c < 0x1000000; c += 0x0B0D11 * 13)
             CHECKF(theme_contrast(theme_fit(c, bgs[i], 4.5), bgs[i]) >= 4.5 || bgs[i] == 0x777777,
                   "fit %06X on %06X", (unsigned)c, (unsigned)bgs[i]);
+
+    /* a key's name in a hint: the accent where it reads on the background, else the text's
+     * colour; and on another ground (a popup's, a highlighted row's) only where it reads there */
+    {
+        theme_t k;
+        memset(&k, 0, sizeof k);
+        k.bg = 0x101418; k.text = 0xFFFFFF; k.signal = 0x22D39A;
+        CHECK(theme_key_color(&k) == 0x22D39A);
+        CHECK(theme_key_reads(&k, 0x101418) && theme_key_reads(&k, 0x20262C));
+        CHECK(!theme_key_reads(&k, 0x22D39A) && !theme_key_reads(&k, 0x30D8A0));   /* (the accent itself, and near it) */
+        k.signal = 0x1A2026;                               /* an accent that doesn't read on the background */
+        CHECK(theme_key_color(&k) == 0xFFFFFF);
+        CHECK(theme_key_reads(&k, 0x101418) && !theme_key_reads(&k, 0xF0F0F0));
+    }
 
     /* any accent, dark or light, makes a theme that passes every rule */
     int made = 0;

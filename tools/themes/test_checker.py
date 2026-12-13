@@ -47,8 +47,8 @@ def names():
                        ("LAYOUT_SOURCES", ck.SOURCES)):
         m = re.search(name + r"\[\w+\] = \{([^}]*)\}", src)
         check(m and re.findall(r'"(\w+)"', m.group(1)) == mine, "%s differs from layout.c's" % name)
-    keys = re.findall(r'\[K_\w+\] = \{"(\w+)",', src)
-    check(keys == [k for k, _ in ck.KEYS], "the keys differ from layout.c's: %s" % keys)
+    keys = re.findall(r'\[K_\w+\] = \{"(\w+)",', open("app/ui/layout_parse.c", encoding="utf-8").read())
+    check(keys == [k for k, _ in ck.KEYS], "the keys differ from layout_parse.c's: %s" % keys)
     hdr = open("app/ui/layout.h", encoding="utf-8").read()
     for name, mine in (("LAYOUT_FORMAT", ck.LAYOUT_FORMAT), ("LAYOUT_MAX_ELEMS", ck.MAX_ELEMS), ("LAYOUT_MAX_WHEN", ck.MAX_WHEN),
                        ("LAYOUT_MAX_STATES", ck.MAX_STATES), ("LAYOUT_POOL", ck.POOL)):
@@ -160,6 +160,11 @@ def made_themes(root):
         theme("PopupFaint", None, extra="[popup]\nbg = surface\ncolor = surface\n"),
         theme("PopupWrong", None, extra="[popup]\nborder = 9\nplace = left\nbg = red\n"),
         theme("PopupFace", None, extra="[popup]\nface = extra\n"),
+        # covers in two colours: its own colours and dots; two colours too close; wrong values
+        theme("Covers", None, extra="[covers]\nstyle = dither\ndot = 2\ntones = 4\nlight = signal\ndark = #000020\n"),
+        theme("CoversPlain", None, extra="[covers]\nstyle = dither\ntones = all\n"),
+        theme("CoversFaint", None, extra="[covers]\nstyle = dither\nlight = bg\n"),
+        theme("CoversWrong", None, extra="[covers]\nstyle = halftone\ndot = 9\ntones = 1\nlight = pale\n"),
         # 50 pictures, two to an element: more than the player keeps (48), however small
         theme("Many", LAY + "".join("[image i%d]\nx = 0\ny = 0\nfile = p%d.png\nfile.paused = q%d.png\n" % (i, i, i)
                                     for i in range(25)),
@@ -605,7 +610,7 @@ def mockups():
         for path in themes:
             for fonts in (None, "assets/fonts"):
                 svg, notes = ck.mockup(path, fonts)
-                if path.endswith(("Broken.theme", "TinyMaybe", "PopupWrong")):
+                if path.endswith(("Broken.theme", "TinyMaybe", "PopupWrong", "CoversWrong")):
                     check(svg is None and notes, "%s: a theme that can't be read has no mock-up" % path)
                     continue
                 check(svg is not None, "%s: no mock-up: %s" % (path, notes))
@@ -623,6 +628,12 @@ def mockups():
                 check(("@font-face" in svg) == (fonts is not None), "%s: the fonts embedded only when their folder is given" % path)
                 refused = [n for n in notes if "is not used" in n]
                 name = os.path.basename(path)
+                # a made-up cover's colours: the theme's two with [covers] style = dither (and dots between), its own otherwise
+                inked = name in ("Covers", "CoversPlain", "CoversFaint")
+                # (a layout with no cover in it draws none: only what must not be there is asked of the others)
+                check(not ("#C8443A" in svg or "#3A2A7A" in svg) if inked else 'id="inkdots"' not in svg,
+                      "%s: its made-up covers in %s" % (path, "two colours" if inked else "their own colours"))
+                check(not inked or 'fill="url(#inkdots)"' in svg, "%s: no dots in its made-up covers" % path)
                 check(bool(refused) == (name in ("Typo", "NoPic", "BigPic", "NotPng", "Heavy", "Newer", "Many", "BarWrong", "BarTwo", "Tall")),
                       "%s: says a layout is not used? %s" % (path, refused))
         # pictures of the theme's are in the sheet once each; a layout's own measures show

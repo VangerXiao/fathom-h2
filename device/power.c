@@ -221,6 +221,7 @@ void charge_screen_show(void)
     char pc[40];
     snprintf(pc, sizeof pc, "%s%%", pct[0] ? pct : "-");
     tr_fill(body, sizeof body, "%s\n\nPress <Power> to start", pc, NULL);
+    keys_mark(body);                             /* (the key's name: in the accent, its brackets not shown) */
     if (g_charge_screen) lv_obj_delete(g_charge_screen);
     g_charge_screen = ui_message_screen("Charging", body);
     screen_set(1);

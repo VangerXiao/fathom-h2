@@ -57,6 +57,10 @@ double theme_contrast(uint32_t a, uint32_t b)
     return (la + 0.05) / (lb + 0.05);
 }
 
+#define KEY_CONTRAST 3.0   /* (a word of a hint, 16 px and up: WCAG's figure for large text) */
+uint32_t theme_key_color(const theme_t *t) { return theme_contrast(t->signal, t->bg) >= KEY_CONTRAST ? t->signal : t->text; }
+int theme_key_reads(const theme_t *t, uint32_t ground) { return theme_contrast(theme_key_color(t), ground) >= KEY_CONTRAST; }
+
 static void errf(char *err, size_t cap, const char *fmt, ...)
 {
     if (!err || cap == 0) return;
@@ -68,7 +72,7 @@ static void errf(char *err, size_t cap, const char *fmt, ...)
     va_end(ap);
 }
 
-static char *trim(char *s)
+char *theme_trim(char *s)
 {
     while (isspace((unsigned char)*s)) s++;
     char *e = s + strlen(s);
@@ -76,7 +80,7 @@ static char *trim(char *s)
     return s;
 }
 
-static int parse_color(const char *v, uint32_t *out)
+int theme_hex_color(const char *v, uint32_t *out)
 {
     if (v[0] != '#' || strlen(v) != 7) return -1;
     for (int i = 1; i < 7; i++) if (!isxdigit((unsigned char)v[i])) return -1;
@@ -84,7 +88,7 @@ static int parse_color(const char *v, uint32_t *out)
     return 0;
 }
 
-static int pick(const char *v, const char *const *opts, int n)
+int theme_pick(const char *v, const char *const *opts, int n)
 {
     for (int i = 0; i < n; i++) if (!strcmp(v, opts[i])) return i;
     return -1;
@@ -93,6 +97,11 @@ static int pick(const char *v, const char *const *opts, int n)
 int theme_pixel_family(const char *family)
 {
     return !strcmp(family, "arkpixel") || !strcmp(family, "galmuri");
+}
+
+int theme_has_bold(const theme_t *t)
+{
+    return t->font_file[0] ? t->font_file_title[0] != '\0' : strcmp(t->font, "vt323") && !theme_pixel_family(t->font);
 }
 
 const char *theme_folder(const theme_t *t)
@@ -109,6 +118,21 @@ uint32_t theme_color(const theme_t *t, int role)
     const uint32_t c[16] = {t->bg, t->surface, t->text, t->text_muted, t->select_bg, t->select_fg, t->signal, t->info,
                             t->mode, t->battery, t->warning, t->danger, t->artist, t->album, t->chip_bg, t->chip_fg};
     return role >= 0 && role < 16 ? c[role] : 0;
+}
+
+/* (a colour's lightness as the eye has it, near enough to tell the lighter of two) */
+static int luma_of(uint32_t c) { return (int)(((c >> 16) & 255) * 77 + ((c >> 8) & 255) * 150 + (c & 255) * 29); }
+
+int theme_cover_inks(const theme_t *t, uint32_t *light, uint32_t *dark, int *dot)
+{
+    if (!t->covers.dither) return 0;
+    uint32_t hi = luma_of(t->text) >= luma_of(t->bg) ? t->text : t->bg, lo = hi == t->text ? t->bg : t->text;
+    if (t->covers.has_light) hi = t->covers.role_light > 0 ? theme_color(t, t->covers.role_light - 1) : t->covers.light;
+    if (t->covers.has_dark) lo = t->covers.role_dark > 0 ? theme_color(t, t->covers.role_dark - 1) : t->covers.dark;
+    if (light) *light = hi & 0xFFFFFF;
+    if (dark) *dark = lo & 0xFFFFFF;
+    if (dot) *dot = t->covers.dot >= 1 && t->covers.dot <= 4 ? t->covers.dot : 1;
+    return 1;
 }
 
 /* A whole number in lo..hi, written as one; -1 when not */
@@ -149,7 +173,7 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
         lineno++;
         char *semi = strchr(line, ';');
         if (semi) *semi = '\0';
-        char *l = trim(line);
+        char *l = theme_trim(line);
         if (!*l) continue;
         if (*l == '[') {
             char *end = strchr(l, ']');
@@ -162,7 +186,7 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
         char *eq = strchr(l, '=');
         if (!eq) { errf(err, errcap, "line %d: expected key = value\n", lineno); bad++; continue; }
         *eq = '\0';
-        char *k = trim(l), *v = trim(eq + 1);
+        char *k = theme_trim(l), *v = theme_trim(eq + 1);
 
         if (!strcmp(section, "theme")) {
             if (!strcmp(k, "name")) snprintf(t->name, sizeof t->name, "%s", v);
@@ -194,7 +218,7 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
                 }
             } else if (!strcmp(k, "base")) {
                 static const char *const bases[] = {"dark", "light"};
-                int b = pick(v, bases, 2);   /* (anything but "light" was dark: "Light" too) */
+                int b = theme_pick(v, bases, 2);   /* (anything but "light" was dark: "Light" too) */
                 if (b < 0) { errf(err, errcap, "line %d: [theme] base = %s: dark or light\n", lineno, v); bad++; }
                 else t->dark = b == 0;
             }
@@ -215,7 +239,7 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
             size_t i;
             for (i = 0; i < sizeof map / sizeof map[0]; i++) {
                 if (strcmp(k, map[i].key)) continue;
-                if (parse_color(v, map[i].dst)) {
+                if (theme_hex_color(v, map[i].dst)) {
                     errf(err, errcap, "line %d: %s: colour must look like #RRGGBB\n", lineno, k);
                     bad++;
                 } else {
@@ -234,7 +258,7 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
                 if (!strcmp(k, roles[r])) role = r;
             if (!strcmp(k, "family")) {
                 /* (one of Fathom's own, as written: "Atkinson" loaded with a warning, in the default font) */
-                if (pick(v, VETTED_FONTS, (int)(sizeof VETTED_FONTS / sizeof VETTED_FONTS[0])) < 0) {
+                if (theme_pick(v, VETTED_FONTS, (int)(sizeof VETTED_FONTS / sizeof VETTED_FONTS[0])) < 0) {
                     errf(err, errcap, "line %d: [font] family = %s: atkinson, arkpixel, galmuri or vt323\n", lineno, v);
                     bad++;
                 } else {
@@ -294,17 +318,17 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
                 int lit = k[4] == 'c';
                 int *has = lit ? &t->popup.has_bar_color : &t->popup.has_bar_bg, *role = lit ? &t->popup.role_bar_color : &t->popup.role_bar_bg;
                 uint32_t *rgb = lit ? &t->popup.bar_color : &t->popup.bar_bg;
-                int r = pick(v, THEME_COLOR_NAMES, 16);
+                int r = theme_pick(v, THEME_COLOR_NAMES, 16);
                 if (r >= 0) { *role = r; *has = 1; }
-                else if (!parse_color(v, rgb)) { *role = -1; *has = 1; }
+                else if (!theme_hex_color(v, rgb)) { *role = -1; *has = 1; }
                 else { errf(err, errcap, "line %d: [popup] %s = %s: #RRGGBB or a colour of [color]\n", lineno, k, v); bad++; }
             } else if (!strcmp(k, "bg") || !strcmp(k, "color") || !strcmp(k, "border_color")) {
                 int *has = k[0] == 'b' && k[1] == 'g' ? &t->popup.has_bg : k[0] == 'c' ? &t->popup.has_color : &t->popup.has_border_color;
                 int *role = k[0] == 'b' && k[1] == 'g' ? &t->popup.role_bg : k[0] == 'c' ? &t->popup.role_color : &t->popup.role_border_color;
                 uint32_t *rgb = k[0] == 'b' && k[1] == 'g' ? &t->popup.bg : k[0] == 'c' ? &t->popup.color : &t->popup.border_color;
-                int r = pick(v, THEME_COLOR_NAMES, 16);
+                int r = theme_pick(v, THEME_COLOR_NAMES, 16);
                 if (r >= 0) { *role = r; *has = 1; }
-                else if (!parse_color(v, rgb)) { *role = -1; *has = 1; }
+                else if (!theme_hex_color(v, rgb)) { *role = -1; *has = 1; }
                 else { errf(err, errcap, "line %d: [popup] %s = %s: #RRGGBB or a colour of [color]\n", lineno, k, v); bad++; }
             } else if (!strcmp(k, "border")) {
                 if ((n = whole(v, 0, 6)) < 0) { errf(err, errcap, "line %d: [popup] border = %s: 0 to 6 px\n", lineno, v); bad++; }
@@ -320,11 +344,38 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
                 if ((n = whole(v, 8, 40)) < 0) { errf(err, errcap, "line %d: [popup] font = %s: a size from 8 to 40 px\n", lineno, v); bad++; }
                 else t->popup.font_px = n;
             } else if (!strcmp(k, "face")) {
-                if ((n = pick(v, faces, 2)) < 0) { errf(err, errcap, "line %d: [popup] face = %s: main or extra\n", lineno, v); bad++; }
+                if ((n = theme_pick(v, faces, 2)) < 0) { errf(err, errcap, "line %d: [popup] face = %s: main or extra\n", lineno, v); bad++; }
                 else t->popup.face = n;
             } else if (!strcmp(k, "place")) {
-                if ((n = pick(v, places, 3)) < 0) { errf(err, errcap, "line %d: [popup] place = %s: top, middle or bottom\n", lineno, v); bad++; }
+                if ((n = theme_pick(v, places, 3)) < 0) { errf(err, errcap, "line %d: [popup] place = %s: top, middle or bottom\n", lineno, v); bad++; }
                 else t->popup.place = n;
+            } else {
+                t->unknown_keys++;
+            }
+            continue;
+        }
+        if (!strcmp(section, "covers")) {
+            static const char *const styles[] = {"plain", "dither"};
+            int n;
+            t->covers.any = 1;
+            if (!strcmp(k, "style")) {
+                if ((n = theme_pick(v, styles, 2)) < 0) { errf(err, errcap, "line %d: [covers] style = %s: plain or dither\n", lineno, v); bad++; }
+                else t->covers.dither = n;
+            } else if (!strcmp(k, "dot")) {
+                if ((n = whole(v, 1, 4)) < 0) { errf(err, errcap, "line %d: [covers] dot = %s: 1 to 4 px\n", lineno, v); bad++; }
+                else t->covers.dot = n;
+            } else if (!strcmp(k, "tones")) {
+                if (!strcmp(v, "all")) t->covers.tones = 0;
+                else if ((n = whole(v, 2, 6)) < 0) { errf(err, errcap, "line %d: [covers] tones = %s: 2 to 6, or all\n", lineno, v); bad++; }
+                else t->covers.tones = n;
+            } else if (!strcmp(k, "light") || !strcmp(k, "dark")) {
+                int lit = k[0] == 'l';
+                int *has = lit ? &t->covers.has_light : &t->covers.has_dark, *role = lit ? &t->covers.role_light : &t->covers.role_dark;
+                uint32_t *rgb = lit ? &t->covers.light : &t->covers.dark;
+                int r = theme_pick(v, THEME_COLOR_NAMES, 16);
+                if (r >= 0) { *role = r + 1; *has = 1; }
+                else if (!theme_hex_color(v, rgb)) { *role = 0; *has = 1; }
+                else { errf(err, errcap, "line %d: [covers] %s = %s: #RRGGBB or a colour of [color]\n", lineno, k, v); bad++; }
             } else {
                 t->unknown_keys++;
             }
@@ -338,14 +389,14 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
                                      *const cu[] = {"none", "arrow"}, *const pl[] = {"dot", "equalizer"},
                                      *const mo[] = {"smooth", "stepped"};
             int r = -1;
-            if (!strcmp(k, "selection")) { r = pick(v, sel, 2); t->selection_bar = r; allowed = "pill or bar"; }
-            else if (!strcmp(k, "corner")) { r = pick(v, cor, 3); t->corner = (theme_corner_t)r; allowed = "round, stepped or square"; }
+            if (!strcmp(k, "selection")) { r = theme_pick(v, sel, 2); t->selection_bar = r; allowed = "pill or bar"; }
+            else if (!strcmp(k, "corner")) { r = theme_pick(v, cor, 3); t->corner = (theme_corner_t)r; allowed = "round, stepped or square"; }
             else if (!strcmp(k, "radius")) { r = whole(v, 0, 20); if (r >= 0) t->radius = r; allowed = "0 to 20 px"; }   /* ("big" was 0) */
-            else if (!strcmp(k, "shadow")) { r = pick(v, sh, 2); t->shadow_hard = r; allowed = "none or hard"; }
-            else if (!strcmp(k, "progress")) { r = pick(v, pr, 2); t->progress_segments = r; allowed = "bar or segments"; }
-            else if (!strcmp(k, "cursor")) { r = pick(v, cu, 2); t->cursor_arrow = r; allowed = "none or arrow"; }
-            else if (!strcmp(k, "playing")) { r = pick(v, pl, 2); t->playing_equalizer = r; allowed = "dot or equalizer"; }
-            else if (!strcmp(k, "motion")) { r = pick(v, mo, 2); t->motion_stepped = r; allowed = "smooth or stepped"; }
+            else if (!strcmp(k, "shadow")) { r = theme_pick(v, sh, 2); t->shadow_hard = r; allowed = "none or hard"; }
+            else if (!strcmp(k, "progress")) { r = theme_pick(v, pr, 2); t->progress_segments = r; allowed = "bar or segments"; }
+            else if (!strcmp(k, "cursor")) { r = theme_pick(v, cu, 2); t->cursor_arrow = r; allowed = "none or arrow"; }
+            else if (!strcmp(k, "playing")) { r = theme_pick(v, pl, 2); t->playing_equalizer = r; allowed = "dot or equalizer"; }
+            else if (!strcmp(k, "motion")) { r = theme_pick(v, mo, 2); t->motion_stepped = r; allowed = "smooth or stepped"; }
             else { t->unknown_keys++; continue; }   /* a newer key: ignored */
             ok = r >= 0;
         } else if ((!strcmp(section, "art") && !strcmp(k, "style")) ||
@@ -353,7 +404,7 @@ int theme_parse(const char *text, theme_t *t, char *err, size_t errcap)
             continue;               /* once planned, never drawn: older themes have them (not "unknown") */
         } else if (!strcmp(section, "decor") && !strcmp(k, "icons")) {
             static const char *const ic[] = {"line", "pixel"};
-            int r = pick(v, ic, 2); t->icons_pixel = r; ok = r >= 0;
+            int r = theme_pick(v, ic, 2); t->icons_pixel = r; ok = r >= 0;
             allowed = "line or pixel";
             set_icons = 1;
         } else {
@@ -509,6 +560,13 @@ int theme_validate(const theme_t *t, char *err, size_t errcap)
         double c = theme_contrast(t->popup.has_color ? t->popup.color : t->text, t->popup.has_bg ? t->popup.bg : t->surface);
         if (c < 4.5) { errf(err, errcap, "[popup] color on its bg: %.1f < 4.5\n", c); fails++; }
     }
+    {   /* [covers] style = dither: its two colours apart enough for a picture to show */
+        uint32_t li, da;
+        if (theme_cover_inks(t, &li, &da, NULL)) {
+            double c = theme_contrast(li, da);
+            if (c < 3.0) { errf(err, errcap, "[covers] light on dark: %.1f < 3.0\n", c); fails++; }
+        }
+    }
     if (t->popup.face && (!t->font_file_extra[0] || !t->popup.font_px)) {
         errf(err, errcap, "[popup] face = extra needs [font] extra and [popup] font (px)\n");
         fails++;
@@ -557,13 +615,7 @@ int theme_format(const theme_t *t, char *out, size_t cap)
     if (t->licence[0]) put_text(&o, "licence", t->licence);
     if (t->preview[0]) put_text(&o, "preview", t->preview);
     put(&o, "format   = 1\nbase     = %s\n\n[color]\n", t->dark ? "dark" : "light");
-    const struct { const char *k; uint32_t v; } col[] = {
-        {"bg", t->bg}, {"surface", t->surface}, {"text", t->text}, {"text_muted", t->text_muted},
-        {"select_bg", t->select_bg}, {"select_fg", t->select_fg}, {"signal", t->signal}, {"info", t->info},
-        {"mode", t->mode}, {"battery", t->battery}, {"warning", t->warning}, {"danger", t->danger},
-        {"artist", t->artist}, {"album", t->album}, {"chip_bg", t->chip_bg}, {"chip_fg", t->chip_fg},
-    };
-    for (size_t i = 0; i < sizeof col / sizeof col[0]; i++) put(&o, "%-11s = #%06X\n", col[i].k, (unsigned)(col[i].v & 0xFFFFFF));
+    for (int i = 0; i < 16; i++) put(&o, "%-11s = #%06X\n", THEME_COLOR_NAMES[i], (unsigned)(theme_color(t, i) & 0xFFFFFF));
     put(&o, "\n[font]\n");
     if (t->font_file[0]) {
         put_text(&o, "file", t->font_file);
@@ -610,6 +662,19 @@ int theme_format(const theme_t *t, char *out, size_t cap)
         if (t->popup.font_px) put(&o, "font         = %d\n", t->popup.font_px);
         if (t->popup.face) put(&o, "face         = extra\n");
         put(&o, "place        = %s\n", places[t->popup.place % 3]);
+    }
+    if (t->covers.any) {                           /* (kept as the file had it) */
+        put(&o, "\n[covers]\nstyle        = %s\n", t->covers.dither ? "dither" : "plain");
+        if (t->covers.dot) put(&o, "dot          = %d\n", t->covers.dot);
+        if (t->covers.tones) put(&o, "tones        = %d\n", t->covers.tones);
+        const struct { const char *k; int has, role; uint32_t rgb; } c[] = {
+            {"light", t->covers.has_light, t->covers.role_light, t->covers.light},
+            {"dark", t->covers.has_dark, t->covers.role_dark, t->covers.dark}};
+        for (int i = 0; i < 2; i++) {
+            if (!c[i].has) continue;
+            if (c[i].role > 0) put(&o, "%-12s = %s\n", c[i].k, THEME_COLOR_NAMES[c[i].role - 1]);
+            else put(&o, "%-12s = #%06X\n", c[i].k, (unsigned)(c[i].rgb & 0xFFFFFF));
+        }
     }
     return o.over ? -1 : (int)o.len;
 }

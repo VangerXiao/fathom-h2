@@ -1,0 +1,126 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] usb: dwc2: gadget: a core reset, not an RX FIFO flush, when ISOC OUT runs out of descriptors
+
+In descriptor DMA an isochronous OUT endpoint has as many descriptors ready
+as the function has requests queued (u_audio: req_number, 8 on the HiFi
+Walker H2 = 4 ms of a 0.5 ms stream). When the interrupt handler is later
+than that (on the H2: ALSA's silence fill at a PCM's start kept interrupts
+off for 3.9 ms), the core meets a descriptor that is not ready, raises BNA
+and stops the endpoint with a packet half taken by its DMA engine.
+
+dwc2_gadget_handle_isoc_bna() then flushed the RX FIFO and waited for an
+OUT token to start the list again. On the Ingenic X1000's core that flush
+jams the DMA engine (GRSTCTL.DMAReq stays set, the next packet stays at the
+FIFO's top) and takes EP0 with it: DOEPCTL0 loses EPEna and DOEPINT0 raises
+BNA again as often as it is cleared, 115,000 interrupts a second, which
+nothing but the timer gets past. The H2 stopped dead until its watchdog
+reset it; other times memory was written over (the persistent log's header
+gone after the reset).
+
+Tried on the H2 with the interrupt held off, by hand: the endpoint enabled
+again at the list's start, where it stopped, or with the whole list ready,
+each with and without the flush: one descriptor is taken at most, then BNA
+again. A core reset (what binding the gadget again does) is the one thing
+that brought the controller back, every time.
+
+So: no flush. The BNA of an ISOC OUT endpoint is noted, and once the
+endpoints' interrupts are handled the core goes off the bus, is reset and
+connects again, as a pull-up switched off and on does. The host enumerates
+the gadget again; the function sees a disconnect.
+
+Signed-off-by: Fathom
+---
+--- a/drivers/usb/dwc2/core.h
++++ b/drivers/usb/dwc2/core.h
+@@ -1221,6 +1221,7 @@
+ 	struct usb_gadget gadget;
+ 	unsigned int enabled:1;
+ 	unsigned int connected:1;
++	unsigned int isoc_out_bna:1;
+ 	unsigned int remote_wakeup_allowed:1;
+ 	struct dwc2_hsotg_ep *eps_in[MAX_EPS_CHANNELS];
+ 	struct dwc2_hsotg_ep *eps_out[MAX_EPS_CHANNELS];
+--- a/drivers/usb/dwc2/gadget.c
++++ b/drivers/usb/dwc2/gadget.c
+@@ -2252,19 +2252,30 @@
+ 
+ /*
+  * dwc2_gadget_handle_isoc_bna - handle BNA interrupt for ISOC.
+- * @hs_ep: The isochronous endpoint.
++ * @hs_ep: The endpoint on which interrupt is asserted.
+  *
+- * If EP ISOC OUT then need to flush RX FIFO to remove source of BNA
+- * interrupt. Reset target frame and next_desc to allow to start
+- * ISOC's on NAK interrupt for IN direction or on OUTTKNEPDIS
+- * interrupt for OUT direction.
++ * An ISOC OUT endpoint that met a descriptor not ready (its requests were
++ * completed too late: interrupts off for longer than the queued requests
++ * last) is not brought back here. The core has stopped the endpoint with a
++ * packet half taken by its DMA engine. Flushing the RX FIFO in that state, as
++ * this function did, jams the engine and takes EP0's OUT descriptor with it:
++ * EP0 then raises BNA without end (seen on the Ingenic X1000: an interrupt
++ * storm, or memory written over), and enabling the endpoint again, at the
++ * list's start or where it stopped, with or without the flush, moves one
++ * descriptor at most. Only a core reset clears it: dwc2_hsotg_irq() does one
++ * once the endpoints' interrupts are handled, and the host enumerates again.
++ *
++ * For ISOC IN: reset target frame and next_desc to allow to start
++ * ISOC's on NAK interrupt, and carry on with what was queued meanwhile.
+  */
+ static void dwc2_gadget_handle_isoc_bna(struct dwc2_hsotg_ep *hs_ep)
+ {
+ 	struct dwc2_hsotg *hsotg = hs_ep->parent;
+ 
+-	if (!hs_ep->dir_in)
+-		dwc2_flush_rx_fifo(hsotg);
++	if (!hs_ep->dir_in) {
++		hsotg->isoc_out_bna = 1;
++		return;
++	}
+ 	dwc2_hsotg_complete_request(hsotg, hs_ep, get_ep_head(hs_ep), 0);
+ 
+ 	hs_ep->target_frame = TARGET_FRAME_INITIAL;
+@@ -2272,7 +2283,7 @@
+ 	hs_ep->compl_desc = 0;
+ 
+ 	/* Requests queued meanwhile: carry on (no NAK interrupt in DDMA) */
+-	if (hs_ep->dir_in && !list_empty(&hs_ep->queue))
++	if (!list_empty(&hs_ep->queue))
+ 		dwc2_gadget_start_isoc_in_now(hs_ep);
+ }
+ 
+@@ -3833,6 +3844,26 @@
+ 		}
+ 	}
+ 
++	if (hsotg->isoc_out_bna) {
++		/*
++		 * An ISOC OUT endpoint ran out of descriptors (see
++		 * dwc2_gadget_handle_isoc_bna()): off the bus, the core reset,
++		 * and on again, as a pull-up switched off and on does.
++		 */
++		hsotg->isoc_out_bna = 0;
++		dev_warn(hsotg->dev,
++			 "ISOC OUT ran out of descriptors: the core is started again\n");
++		dwc2_hsotg_core_disconnect(hsotg);
++		dwc2_hsotg_disconnect(hsotg);
++		if (hsotg->enabled) {
++			dwc2_hsotg_core_init_disconnected(hsotg, false);
++			dwc2_enable_acg(hsotg);
++			dwc2_hsotg_core_connect(hsotg);
++		}
++		hsotg->gadget.speed = USB_SPEED_UNKNOWN;
++		goto irq_done;
++	}
++
+ 	/* check both FIFOs */
+ 
+ 	if (gintsts & GINTSTS_NPTXFEMP) {
+@@ -3948,6 +3979,7 @@
+ 	if (hsotg->params.service_interval)
+ 		dwc2_gadget_wkup_alert_handler(hsotg);
+ 
++irq_done:
+ 	spin_unlock(&hsotg->lock);
+ 
+ 	return IRQ_HANDLED;

@@ -4,6 +4,7 @@
 #include "tags.h"
 #include "core/bytes.h"
 #include "core/path.h"
+#include "core/utf8.h"
 
 #include <ctype.h>
 #include <fcntl.h>
@@ -1274,32 +1275,17 @@ int tags_read(const char *path, tags_t *t)
     return tags_finish(path, t, r);
 }
 
-/* Control characters (line breaks, tabs: some taggers and CD databases leave
- * them in titles) as one space a run, none at the ends. A line break in a
- * title split its line in your playlist's file, and what came after it read
- * back as a song not in the library, one more at each edit. */
-static void text_clean(char *s)
-{
-    size_t w = 0;
-    int gap = 0;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        if (*p < 0x20 || *p == 0x7F) { gap = 1; continue; }
-        if (gap && w) s[w++] = ' ';
-        gap = 0;
-        s[w++] = (char)*p;
-    }
-    s[w] = '\0';
-}
-
 static int tags_finish(const char *path, tags_t *t, int r)
 {
     char *texts[] = {t->title, t->artist, t->album_artist, t->album, t->genre, t->composer};
-    for (size_t i = 0; i < sizeof texts / sizeof texts[0]; i++) text_clean(texts[i]);
-    /* A compilation's song: one album for all its artists, as Swinsian and
-     * iTunes show it (their files are often kept in a folder per artist, and
-     * tagged with the flag rather than an album artist) */
-    if (r == 0 && t->compilation && (!t->album_artist[0] || !strcasecmp(t->album_artist, t->artist)))
-        set_str(t->album_artist, sizeof t->album_artist, "Various Artists", 15);
+    /* (control characters out: some taggers and CD databases leave line breaks and tabs in titles.
+     * A line break in a title split its line in your playlist's file, and what came after it read
+     * back as a song not in the library, one more at each edit) */
+    for (size_t i = 0; i < sizeof texts / sizeof texts[0]; i++) utf8_one_line(texts[i]);
+    /* (t->compilation, the compilation flag, changes nothing here: the album artist stays as
+     * tagged. Whether the song is a compilation's takes its album's other songs: the scan
+     * decides, comp_merge. Taken at its word here, a flag left on a few songs of one
+     * artist's album split the album in two.) */
     if (r == 0 && !t->title[0]) {   /* fall back to the file name */
         const char *slash = strrchr(path, '/');
         const char *name = slash ? slash + 1 : path;

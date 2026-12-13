@@ -108,17 +108,33 @@ extern const char *g_music;              /* the music folder (--music) */
 extern int g_powering_off;               /* its message stays on the screen */
 
 /* ---- main.c ---- */
+void fast_tick_now(void);                /* the player and the polls at their usual pace: a key, the screen on */
+void polls_pace(void);                   /* the polls' pace, for the screen as it is now */
+void queue_save(void);
+#define LOW_BATTERY_UV 3450000
+void mark_clean_stop(void);
+
+/* ---- netglue.c: the network for the player: Wi-Fi's news, the network drive, SSH ---- */
+int net_up(void);                        /* the network can be used */
+const char *net_why(void);               /* why it can't, for the screen */
+void wifi_poll(lv_timer_t *t);           /* (the polls) Wi-Fi's news and its screens */
+void net_poll(lv_timer_t *t);            /* (the polls) the drive follows Wi-Fi, music copied to it, the clock kept */
+const char *made_up_password(const char *key, int fresh);   /* share.password, ssh.password: made up the first time */
+const char *share_password(int fresh);
+void hook_share_do(int what);            /* (Settings > Network drive) */
+void hook_ssh_do(int what);              /* (Settings > SSH) */
+
+/* ---- screen.c: the backlight, the screen's timeout, a screenshot ---- */
 extern uint32_t g_last_input;            /* when a key was last pressed (clock_ms32) */
+void screen_init(void);                  /* the brightness and timeout chosen, from the settings */
 void screen_set(int on);
 void screen_activity(void);              /* a key: the screen's timeout starts again */
 void screen_backlight(int on);           /* the backlight alone (the screens before the player is up) */
+void hook_brightness(int level);         /* (Settings > Display) */
+void hook_timeout(int seconds);
+void screen_timer(lv_timer_t *t);        /* (the polls: the timeout and the dimming) */
 int usb_powered(void);                   /* USB power is on the port */
-void queue_save(void);
-#define LOW_BATTERY_UV 3450000
 void screen_shot(void);
-void mark_clean_stop(void);
-int net_up(void);                        /* the network can be used */
-const char *net_why(void);               /* why it can't, for the screen */
 
 /* ---- output.c: where the sound goes and how it is shaped ---- */
 #define TRANSPORT_TIMEOUT_S 10           /* Transport mode: the screen off this long after the last key */
@@ -127,7 +143,6 @@ extern int g_jack_lo;                    /* a line-out plug is in */
 extern int g_usb_card;                   /* the card's number while a USB DAC is the output; -1 */
 extern int g_transport;                  /* Transport mode is on now */
 extern char g_bt_routed[200];            /* the Bluetooth PCM playback went to */
-void bt_routed_addr(char *out, size_t cap);       /* its headphones' address, "" none (output.c) */
 int bt_devices_with_battery(ui_bt_dev_t *out, int max);   /* Settings > Bluetooth's devices (output.c) */
 int on_bt_now(void);                     /* the sound goes to Bluetooth headphones */
 void volume_init(const char *data);
@@ -202,9 +217,9 @@ int clock_from_https(void);              /* (netclock's fetcher) */
 void before_net(void);                   /* (before every connection, on its thread) */
 int clock_set_by_hand(int64_t t);
 void clock_poll(void);
-/* main.c: the clock's floor kept between stops (DATA/clock-last) */
+/* the clock's floor kept between stops (DATA/clock-last) */
+void clock_mark_init(const char *data);  /* at a start, after clock_restore: its file, and the later of the two */
 void clock_mark(int sync);
-void clock_mark_restore(void);
 
 /* ---- power.c: the battery, powering off, charging mode ---- */
 #define STARTED_MARK "/tmp/fathom-started"

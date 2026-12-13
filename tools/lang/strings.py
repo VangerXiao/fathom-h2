@@ -19,9 +19,9 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SOURCES = ['app/ui/ui_internal.h', 'app/ui/ui.c', 'app/ui/ui_covers.c', 'app/ui/ui_rows.c', 'app/ui/ui_home.c', 'app/ui/ui_flow.c', 'app/ui/ui_coverfind.c', 'app/ui/ui_eq.c', 'app/ui/ui_theme_edit.c', 'app/ui/ui_radio.c', 'app/ui/ui_podcasts.c', 'app/ui/ui_clock.c', 'app/ui/ui_overlays.c', 'app/ui/ui_typing.c', 'app/ui/ui_scroll.c', 'app/ui/ui_context.c', 'app/ui/ui_settings.c', 'app/ui/ui_graphs.c', 'app/ui/ui_lyrics.c', 'app/ui/sound_text.h', 'app/net/radiodir.c',
+SOURCES = ['app/ui/ui_internal.h', 'app/ui/ui.c', 'app/ui/ui_header.c', 'app/ui/ui_np.c', 'app/ui/ui_slide.c', 'app/ui/ui_covers.c', 'app/ui/ui_rows.c', 'app/ui/ui_home.c', 'app/ui/ui_flow.c', 'app/ui/ui_coverfind.c', 'app/ui/ui_eq.c', 'app/ui/ui_theme_edit.c', 'app/ui/ui_radio.c', 'app/ui/ui_podcasts.c', 'app/ui/ui_clock.c', 'app/ui/ui_overlays.c', 'app/ui/ui_typing.c', 'app/ui/ui_scroll.c', 'app/ui/ui_context.c', 'app/ui/ui_settings.c', 'app/ui/ui_graphs.c', 'app/ui/ui_lyrics.c', 'app/ui/sound_text.h', 'app/net/radiodir.c',
            # (fathom-player's own pieces: main.c and the files cut out of it)
-           'device/main.c', 'device/early.c', 'device/output.c', 'device/usbmode.c', 'device/clockset.c',
+           'device/netglue.c', 'device/main.c', 'device/screen.c', 'device/early.c', 'device/output.c', 'device/usbmode.c', 'device/clockset.c',
            'device/updates.c', 'device/radiohooks.c', 'device/power.c', 'device/bgscan.c', 'device/packs.c',
            'device/levelling.c',
            'device/bt.c', 'device/wifi.c', 'device/share.c', 'device/ssh.c']
@@ -29,7 +29,7 @@ SOURCES = ['app/ui/ui_internal.h', 'app/ui/ui.c', 'app/ui/ui_covers.c', 'app/ui/
 # a line that translates (or, in the updater, says why an update failed)
 TR_ONLY = ['app/library/library.c', 'app/library/library_browse.c', 'app/net/update.c', 'app/net/packfetch.c', 'app/net/netclock.c', 'device/updater.c', 'app/sys/hibyupt.c',
            'app/sys/uninstall.c']
-TRANSLATES = re.compile(r'\b(tr|tr_fill|tr_num|N_|fail_locked)\(')
+TRANSLATES = re.compile(r'\b(tr|tr_keys|tr_fill|tr_num|N_|fail_locked)\(')
 PRINTF = re.compile(r'%[-+ #0]*\d*(\.\d+)?(hh|h|ll|l|z)?[diouxXeEfgGcp%\[]')
 LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 # A piece of a source kept in a file of its own (#include "ui/ui_show.inc"): read
@@ -224,7 +224,9 @@ def main():
         return
     print('# Fathom: a translation. One line per text: the English, " = ", the translation.')
     print('# Lines left empty after " = " stay in English. Keep each %s: a number or a name')
-    print('# goes there. The file\'s name is the one shown in Settings > Interface > Language;')
+    print('# goes there. Keep a key\'s name as it is, brackets and all: <Play>, <Back>, <Menu>,')
+    print('# <Prev>, <Next>, <Power> (shown without the brackets, in the theme\'s accent colour).')
+    print('# The file\'s name is the one shown in Settings > Interface > Language;')
     print('# put it in the card\'s fathom/lang folder.')
     for s in found:
         print('%s = ' % escape(s))

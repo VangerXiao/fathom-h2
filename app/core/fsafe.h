@@ -20,7 +20,9 @@
 
 #include <fcntl.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -47,6 +49,14 @@ int file_tmp_name(char *out, size_t cap, const char *path);
  * tmp removed and path as it was. f is closed either way. */
 int file_commit(FILE *f, int ok, const char *tmp, const char *path);
 
+/* A whole file into memory, malloc'd, a NUL after its last byte (*len, when
+ * given: its length, which may be 0). NULL: there's no such file, or (*unread
+ * set, when given) it's there and couldn't be read, all of it: it can't be
+ * opened, it's longer than max bytes, there's no memory for it, the read
+ * stopped short. A file that couldn't be read isn't one that's empty: what
+ * reads it to write it again wrote the little it had over the rest. */
+char *file_read_all(const char *path, size_t max, size_t *len, int *unread);
+
 /* A small text (a number or two, under 60 bytes) kept in a file of its own,
  * written over itself in place: no cluster or entry changes after the first
  * time, so nothing a cut can leave dangling. Read it back with fscanf: the
@@ -59,6 +69,30 @@ int file_put_small(const char *path, const char *text, int sync);
  * card). 1 then; 0 if it reads, is empty, or isn't there. For telling "try
  * again later" from "this file is no good". */
 int file_unreadable(const char *path);
+
+/* n bytes of f from its byte `at` into buf: 0, or -1 if it couldn't be
+ * sought to or fewer came (a zip's directory, a DSD file's chunks). Here in
+ * the header: the decoders are also built into tools without fsafe.c. */
+static inline int file_read_at(FILE *f, uint64_t at, void *buf, size_t n)
+{
+    return fseeko(f, (off_t)at, SEEK_SET) == 0 && fread(buf, 1, n, f) == n ? 0 : -1;
+}
+
+/* The first line of a small text file into buf (cap bytes), without its line
+ * end ("\n" or "\r\n"; a longer line is cut at cap - 1): 0, or -1 with buf
+ * "" when there is no such file or nothing in it. Opened close-on-exec. In
+ * the header: uninstall.c is also built without fsafe.c (a test, the fuzzer). */
+static inline int file_first_line(const char *path, char *buf, size_t cap)
+{
+    buf[0] = '\0';
+    FILE *f = fopen(path, "re");
+    if (!f) return -1;
+    int ok = fgets(buf, (int)cap, f) != NULL;
+    fclose(f);
+    if (!ok) { buf[0] = '\0'; return -1; }
+    buf[strcspn(buf, "\r\n")] = '\0';
+    return 0;
+}
 
 /* There is something at path (a file, a folder: whatever stat() finds). */
 static inline int file_exists(const char *path)

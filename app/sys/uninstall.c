@@ -126,13 +126,8 @@ static void forget(const char *card)
 static void target_read(const char *card, char *name, size_t cap)
 {
     char p[600];
-    name[0] = '\0';
     at(p, sizeof p, card, DIR_ "/target");
-    FILE *f = fopen(p, "r");
-    if (!f) return;
-    if (fgets(name, (int)cap, f)) name[strcspn(name, "\r\n")] = '\0';
-    else name[0] = '\0';
-    fclose(f);
+    file_first_line(p, name, cap);
 }
 
 static int target_note(const char *card, const char *name)

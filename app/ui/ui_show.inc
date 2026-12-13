@@ -366,7 +366,7 @@ static void show_named(const char *what)
             level_t *a = &S.stack[S.depth - 1];
             if (!strcmp(what, "artistsongs") && a->items.n &&
                 library_album_name(S.lib, a->items.ids[0], name, sizeof name) == 0)
-                push_credit_tracks(name, a->parent, a->items.ids[0]);
+                push_tracks_on(L_CREDIT_TRACKS, name, a->parent, a->items.ids[0]);
         }
     } else if (!strcmp(what, "albumartists")) {
         S.stack[0].sel = home_index(H_ALBUM_ARTISTS);

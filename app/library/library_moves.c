@@ -240,11 +240,7 @@ int moves_apply(sqlite3 *db, const int64_t *pairs, int n)
             "UPDATE main.tracks SET play_count=tracks.play_count+o.play_count, skip_count=tracks.skip_count+o.skip_count,"
             " last_played=MAX(tracks.last_played, o.last_played), favourite=MAX(tracks.favourite, o.favourite),"
             " resume_ms=CASE WHEN tracks.resume_ms>0 THEN tracks.resume_ms ELSE o.resume_ms END,"
-            " rg_state=CASE WHEN " MOVE_KEEP_RG " THEN o.rg_state ELSE tracks.rg_state END,"
-            " rg_track=CASE WHEN " MOVE_KEEP_RG " THEN o.rg_track ELSE tracks.rg_track END,"
-            " rg_track_peak=CASE WHEN " MOVE_KEEP_RG " THEN o.rg_track_peak ELSE tracks.rg_track_peak END,"
-            " rg_album=CASE WHEN " MOVE_KEEP_RG " THEN o.rg_album ELSE tracks.rg_album END,"
-            " rg_album_peak=CASE WHEN " MOVE_KEEP_RG " THEN o.rg_album_peak ELSE tracks.rg_album_peak END"
+            RG_KEEP_SET_SQL(MOVE_KEEP_RG, "o.", "tracks.")
             " FROM temp.mv m JOIN main.tracks o ON o.id=m.old WHERE tracks.id=m.new;"
             "DELETE FROM main.tracks WHERE id IN (SELECT old FROM temp.mv);"
             "UPDATE main.tracks SET id=(SELECT old FROM temp.mv WHERE new=tracks.id) WHERE id IN (SELECT new FROM temp.mv);"

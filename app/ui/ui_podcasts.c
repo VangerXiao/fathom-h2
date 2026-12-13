@@ -9,6 +9,18 @@
 
 const char *pod_dir(void) { return podsync_dir(); }
 
+int pod_cover_read(void *px, size_t bytes)
+{
+    const player_episode_t *e = S.player ? player_episode(S.player, NULL, NULL) : NULL;
+    if (!e || !pod_dir()[0]) return 0;
+    char p[800];
+    pod_cover_path(pod_dir(), e->id, p, sizeof p);
+    FILE *f = fopen(p, "rbe");
+    int ok = f && fread(px, 1, bytes, f) == bytes;
+    if (f) fclose(f);
+    return ok;
+}
+
 /* The subscriptions, and an OPML file to offer */
 static void pod_read_shows(void)
 {
@@ -143,8 +155,8 @@ void pod_episode_row(int i, char *main, size_t mn, char *meta, size_t tn, int *p
     if (!S.pod_ne) {                      /* none: why */
         podsync_status_t st;
         podsync_status(&st);
-        snprintf(main, mn, "%s", tr(st.refreshing ? "Reading its episodes\xE2\x80\xA6"
-                                    : s->refreshed ? "No episodes" : "<Menu>: Check for new episodes"));
+        snprintf(main, mn, "%s", tr_keys(st.refreshing ? "Reading its episodes\xE2\x80\xA6"
+                                         : s->refreshed ? "No episodes" : "<Menu>: Check for new episodes"));
         return;
     }
     const pod_episode_t *e = &S.pod_eps[i];

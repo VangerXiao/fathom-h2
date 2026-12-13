@@ -30,6 +30,21 @@ typedef struct {
 int eq_parse(const char *text, eq_profile_t *p, char *err, size_t cap);
 int eq_load(const char *path, eq_profile_t *p, char *err, size_t cap);
 
+/* The profiles kept on the card, in data/eq (data: the player's folder,
+ * fathom/): one file a profile, in the format above.
+ * eq_store_names: their names, sorted, at most max (63 bytes each; AutoEQ's
+ * " ParametricEQ" at a name's end isn't part of it): how many.
+ * eq_store_path: a profile's file, AutoEQ's "NAME ParametricEQ.txt" if there
+ * is one, else "NAME.txt"; for a name eq_store_names cut (a longer file name,
+ * cut between two characters), that longer file.
+ * eq_save: p written whole to path (beside it as path + ".new", then put in
+ * its place: a cut leaves the old file or the new one): 0, or -1. The folder
+ * must exist. Saved in Equalizer APO's format, so AutoEQ files edited here
+ * still load elsewhere. */
+int  eq_store_names(const char *data, char names[][64], int max);
+void eq_store_path(const char *data, const char *name, char *out, size_t cap);
+int  eq_save(const char *path, const eq_profile_t *p);
+
 typedef struct eq eq_t;
 
 /* The profile's filters at one sample rate (a band too close to Nyquist is

@@ -175,6 +175,37 @@ static int write_playlist(library_t *lib, int64_t id)
     return 0;
 }
 
+/* The bookkeeping statements several edits run, each written once: a
+ * playlist's count of songs set from its rows (0, or -1), ... */
+static int pl_recount(library_t *lib, int64_t id)
+{
+    return db_run_id(lib->db, "UPDATE playlists SET ntracks=(SELECT COUNT(*) FROM playlist_items"
+                              " WHERE playlist_id=?1) WHERE id=?1", id);
+}
+
+/* ...how many songs its rows have, ... */
+static int pl_len(library_t *lib, int64_t id)
+{
+    return (int)get_int_col(lib, "SELECT COUNT(*) FROM playlist_items WHERE playlist_id=?1", id);
+}
+
+/* ...and its file no longer waiting to be written (playlist_unsaved, below) */
+static void pl_saved(library_t *lib, int64_t id)
+{
+    db_run_id(lib->db, "DELETE FROM meta WHERE key='playlist_unsaved' AND value=?1", id);
+}
+
+/* A playlist's rows gone: its songs, its entries not in the library, itself.
+ * Not its file nor its favourite (library_playlist_delete removes those; a
+ * scan dropping one whose file is gone keeps the favourite), and in no
+ * transaction of its own: the scan runs it inside its batch. */
+void playlist_rows_drop(sqlite3 *db, int64_t id)
+{
+    db_run_id(db, "DELETE FROM playlist_items WHERE playlist_id=?1", id);
+    db_run_id(db, "DELETE FROM playlist_missing WHERE playlist_id=?1", id);
+    db_run_id(db, "DELETE FROM playlists WHERE id=?1", id);
+}
+
 /* Positions 0..n-1 again, where they aren't (a move cut by a power cut before
  * its statements were one transaction left a song at -1), and the count: 0,
  * or -1. The rows were renumbered while a query walked them in the order of
@@ -196,10 +227,7 @@ static int renumber(library_t *lib, int64_t id)
             sqlite3_bind_int64(q, 1, id);
             int rc;
             while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
-                int64_t *nr = vec_room(rows, n, &cap, 256, sizeof *rows);
-                if (!nr) { rc = SQLITE_NOMEM; break; }
-                rows = nr;
-                rows[n++] = sqlite3_column_int64(q, 0);
+                if (ids_push(&rows, &n, &cap, 256, sqlite3_column_int64(q, 0))) { rc = SQLITE_NOMEM; break; }
             }
             ok = rc == SQLITE_DONE;
         }
@@ -227,8 +255,7 @@ static int renumber(library_t *lib, int64_t id)
             sqlite3_finalize(d);
         }
     }
-    return ok && db_run_id(lib->db, "UPDATE playlists SET ntracks=(SELECT COUNT(*) FROM playlist_items"
-                                    " WHERE playlist_id=?1) WHERE id=?1", id) == 0 ? 0 : -1;
+    return ok && pl_recount(lib, id) == 0 ? 0 : -1;
 }
 
 static void playlist_path(library_t *lib, const char *name, const char *keep, char *out, size_t cap);
@@ -270,7 +297,7 @@ static int64_t unsaved(library_t *lib)
 static int written(library_t *lib, int64_t id)
 {
     if (write_playlist(lib, id)) return -1;
-    db_run_id(lib->db, "DELETE FROM meta WHERE key='playlist_unsaved' AND value=?1", id);
+    pl_saved(lib, id);
     return 0;
 }
 
@@ -279,7 +306,7 @@ int library_playlist_save(library_t *lib)
     int64_t id = unsaved(lib);
     if (!id) return 0;
     if (library_playlist_writable(lib, id)) return written(lib, id);
-    db_run_id(lib->db, "DELETE FROM meta WHERE key='playlist_unsaved' AND value=?1", id);   /* (gone since: nothing to write) */
+    pl_saved(lib, id);                             /* (gone since: nothing to write) */
     return 0;
 }
 
@@ -310,7 +337,7 @@ static int edit_end(library_t *lib, int ok)
 int library_playlist_add(library_t *lib, int64_t id, const int64_t *tracks, int n)
 {
     if (edit_begin(lib, id)) return -1;
-    int pos = (int)get_int_col(lib, "SELECT COUNT(*) FROM playlist_items WHERE playlist_id=?1", id);
+    int pos = pl_len(lib, id);
     sqlite3_stmt *s = prep(lib->db, "INSERT INTO playlist_items(playlist_id, pos, track_id) VALUES(?,?,?)");
     int ok = s != NULL;
     for (int i = 0; ok && i < n; i++) {
@@ -358,8 +385,7 @@ int library_playlist_remove_track(library_t *lib, int64_t id, int pos, int64_t t
             ok = sqlite3_step(u) == SQLITE_DONE;
         }
         sqlite3_finalize(u);
-        ok = ok && db_run_id(lib->db, "UPDATE playlists SET ntracks=(SELECT COUNT(*) FROM playlist_items"
-                                      " WHERE playlist_id=?1) WHERE id=?1", id) == 0;
+        ok = ok && pl_recount(lib, id) == 0;
     }
     if (edit_end(lib, ok)) return -1;
     if (written(lib, id)) return -1;
@@ -369,7 +395,7 @@ int library_playlist_remove_track(library_t *lib, int64_t id, int pos, int64_t t
 int library_playlist_move_rows(library_t *lib, int64_t id, int pos, int dir)
 {
     if (edit_begin(lib, id)) return -1;
-    int other = pos + dir, n = (int)get_int_col(lib, "SELECT COUNT(*) FROM playlist_items WHERE playlist_id=?1", id);
+    int other = pos + dir, n = pl_len(lib, id);
     int ok = !(pos < 0 || other < 0 || pos >= n || other >= n);
     /* swap the two positions through a temporary one */
     sqlite3_stmt *s = ok ? prep(lib->db, "UPDATE playlist_items SET pos=?3 WHERE playlist_id=?1 AND pos=?2") : NULL;
@@ -416,13 +442,8 @@ int library_playlist_rename(library_t *lib, int64_t id, const char *name)
 {
     library_playlist_save(lib);   /* (a move's file first, under its old name) */
     if (!library_playlist_writable(lib, id) || !name[0] || playlist_unnoted(lib, id)) return -1;
-    sqlite3_stmt *q = prep(lib->db, "SELECT path FROM playlists WHERE id=?");
-    if (!q) return -1;
-    sqlite3_bind_int64(q, 1, id);
-    char old[1100] = "", path[1400];
-    if (sqlite3_step(q) == SQLITE_ROW) copy_col(q, 0, old, sizeof old);
-    sqlite3_finalize(q);
-    if (!old[0]) return -1;
+    char old[1100], path[1400];
+    if (db_text(lib->db, "SELECT path FROM playlists WHERE id=?", id, old, sizeof old)) return -1;
     playlist_path(lib, name, old, path, sizeof path);
     char sort[256];
     playlist_sort_key(path, sort, sizeof sort);
@@ -461,13 +482,8 @@ int library_playlist_rename(library_t *lib, int64_t id, const char *name)
 
 int library_playlist_delete(library_t *lib, int64_t id)
 {
-    sqlite3_stmt *q = prep(lib->db, "SELECT path FROM playlists WHERE id=? AND writable=1");
-    if (!q) return -1;
-    sqlite3_bind_int64(q, 1, id);
-    char path[1100] = "";
-    if (sqlite3_step(q) == SQLITE_ROW) copy_col(q, 0, path, sizeof path);
-    sqlite3_finalize(q);
-    if (!path[0]) return -1;
+    char path[1100];
+    if (db_text(lib->db, "SELECT path FROM playlists WHERE id=? AND writable=1", id, path, sizeof path)) return -1;
     unlink(path);
     sqlite3_stmt *f = prep(lib->db, "DELETE FROM favs WHERE kind=3 AND key=?1");   /* (no longer a favourite) */
     if (f) {
@@ -475,8 +491,6 @@ int library_playlist_delete(library_t *lib, int64_t id)
         sqlite3_step(f);
         sqlite3_finalize(f);
     }
-    db_run_id(lib->db, "DELETE FROM playlist_items WHERE playlist_id=?1", id);
-    db_run_id(lib->db, "DELETE FROM playlist_missing WHERE playlist_id=?1", id);
-    db_run_id(lib->db, "DELETE FROM playlists WHERE id=?1", id);
+    playlist_rows_drop(lib->db, id);
     return 0;
 }

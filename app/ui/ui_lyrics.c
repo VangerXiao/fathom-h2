@@ -83,7 +83,8 @@ static void backdrop(int64_t album)
     uint8_t *c = NULL;                                             /* its three colours apart, and a line to blur through */
     /* (the screen's picture only for a cover: it was taken first, 150 KB
      * held while the screen was up for an album that has none) */
-    int art = src && S.lib && album > 0 && library_art(S.lib, album, N, src) == 0;
+    /* (nor with a theme whose covers are in two colours: the words on its bg alone) */
+    int art = src && S.lib && album > 0 && !cover_inked() && library_art(S.lib, album, N, src) == 0;
     if (art && (c = malloc(N * N * 3 + N)) &&
         (S.lyr_bg_px || (S.lyr_bg_px = malloc(UI_W * UI_H * sizeof *S.lyr_bg_px)))) {
         uint32_t bg = T()->bg;
@@ -405,7 +406,7 @@ static void lyrics_draw_as(int slide_ms)
             lv_obj_update_layout(S.lyr_page);
             lv_obj_scroll_to_y(S.lyr_page, S.lyr_skip * row, LV_ANIM_OFF);
             if (S.lyr_rows_more || S.lyr_line < S.lyr.n - 1) hint = "Turn for more";
-            set_text(S.lyr_hint, tr(hint));
+            set_text(S.lyr_hint, tr_keys(hint));
             return;
         }
         S.lyr_skip = 0;
@@ -428,7 +429,7 @@ static void lyrics_draw_as(int slide_ms)
         set_text(S.lyr_page, buf);
         if (last < S.lyr.n - 1) hint = "Turn for more";
     }
-    set_text(S.lyr_hint, tr(hint));
+    set_text(S.lyr_hint, tr_keys(hint));
 }
 
 /* The screen's top line: the song's title in the header's heavier letters and,
@@ -596,8 +597,7 @@ void lyrics_open(int64_t track, int from_np)
     const theme_t *th = T();
     S.lyr_ov = box(lv_layer_top(), 0, 0, UI_W, UI_H);
     fill(S.lyr_ov, th->bg);
-    S.lyr_bg = lv_image_create(S.lyr_ov);          /* (first: behind the rest) */
-    lv_obj_remove_flag(S.lyr_bg, LV_OBJ_FLAG_CLICKABLE);
+    S.lyr_bg = picture(S.lyr_ov);          /* (first: behind the rest) */
     lv_obj_set_pos(S.lyr_bg, 0, 0);
     show(S.lyr_bg, 0);
     S.lyr_bg_album = 0;

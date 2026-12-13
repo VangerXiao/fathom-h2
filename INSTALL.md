@@ -66,6 +66,11 @@ off, hold **Vol+** while turning it on to open Rockbox's bootloader menu, and ch
 **Boot select → HibyOS Recovery**. The stock updater runs from there and installs Fathom
 as above. Fathom's bootloader takes the place of Rockbox's.
 
+If HibyOS Recovery freezes there, or that menu's **Bootloader → Install or update** stays
+on "Installing", turn the H2 off (hold Power for 10 seconds) and install with a computer
+instead: [ADVANCED.md](ADVANCED.md), under "Installing or recovering with a computer
+(jztool)". That way works whatever bootloader is on the H2.
+
 At that first start, Fathom also copies the Bluetooth and Wi-Fi firmware from the stock
 firmware into its own folder, and says so. Fathom can't distribute those files, but every
 H2 already has them: there's nothing more to do for Bluetooth and Wi-Fi.

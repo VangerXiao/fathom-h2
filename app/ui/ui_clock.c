@@ -115,7 +115,7 @@ static void clock_update(void)
         lv_obj_align_to(CK.up, b, LV_ALIGN_OUT_TOP_MID, 0, -2);
         lv_obj_align_to(CK.down, b, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
     }
-    lv_label_set_text(CK.hint, tr(CK.asking ? "Turn to your time zone, <Play> to keep it. <Back>: not now"
+    lv_label_set_text(CK.hint, tr_keys(CK.asking ? "Turn to your time zone, <Play> to keep it. <Back>: not now"
                                   : CK.editing ? "Turn to change, <Play> to keep it" : "Turn to choose, <Play> to change. <Back> when done"));
 }
 

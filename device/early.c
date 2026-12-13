@@ -332,7 +332,7 @@ void card_unusable_screen(const theme_t *t, const ui_fonts_t *f)
     lv_obj_t *why = ui_scan_label(col, f->body, t->text, 1);
     lv_label_set_text(why, tr("Fathom can't open or make its library on it. Check the card on a computer."));
     lv_obj_t *note = ui_scan_note(scr, f->sub, t->text_muted);
-    lv_label_set_text(note, tr("Hold <Power> to turn off"));
+    lv_label_set_text(note, tr_keys("Hold <Power> to turn off"));
     lv_screen_load(scr);
     lv_refr_now(NULL);
     int usb = -1, lit = 1;
@@ -356,7 +356,7 @@ void card_unusable_screen(const theme_t *t, const ui_fonts_t *f)
         int on = usb_on_computer();
         if (on != usb) {                  /* (plugged in or out: said, on a lit screen) */
             usb = on;
-            lv_label_set_text(note, tr(on ? "<Play> USB drive mode    Hold <Power> to turn off" : "Hold <Power> to turn off"));
+            lv_label_set_text(note, tr_keys(on ? "<Play> USB drive mode    Hold <Power> to turn off" : "Hold <Power> to turn off"));
             lv_refr_now(NULL);
             key = 1;
         }

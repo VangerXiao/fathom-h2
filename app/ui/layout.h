@@ -65,6 +65,9 @@ enum { LAYOUT_ICON_PLAY, LAYOUT_ICON_SHUFFLE, LAYOUT_ICON_REPEAT, LAYOUT_ICON_BL
        LAYOUT_ICON_CHARGING, LAYOUT_ICON_N };
 extern const char *const LAYOUT_ICONS[LAYOUT_ICON_N];
 #define LAYOUT_METER_BARS_MAX 32   /* a meter's bars: METER_BANDS (audio/meter.h) */
+#define LAYOUT_WAVE_BARS_MAX 160   /* a wave's bars (a progress bar with style = wave): the screen's width in bars a pixel wide, a pixel apart */
+/* A wave's bars as drawn in w px: those it says, or as many 2 px wide, gap apart, as fit */
+int layout_wave_bars(int bars, int gap, int w);
 #define LAYOUT_MAX_MISTAKES 50     /* a file is read no further after this many */
 /* Home as tiles ("[list] tiles = 3"): an icon, its name under it, in a grid */
 #define LAYOUT_TILE_ROWS_MIN 2     /* tile rows a screen */
@@ -147,8 +150,7 @@ typedef uint64_t layout_flags_t;
 
 /* The properties a state may change ("color.scrubbing = signal") */
 enum { LP_COLOR, LP_BG, LP_OPACITY, LP_TEXT, LP_FILE, LP_BORDER_COLOR,
-       LP_X, LP_Y, LP_RIGHT, LP_BOTTOM,   /* "x.playing = 40": placed there in the state (moved by the difference from its own x) */
-       LP_N };
+       LP_X, LP_Y, LP_RIGHT, LP_BOTTOM }; /* "x.playing = 40": placed there in the state (moved by the difference from its own x) */
 typedef struct {
     uint8_t prop;
     layout_cond_t on;
@@ -163,7 +165,7 @@ enum { LLC_COLOR, LLC_VALUE, LLC_ICON, LLC_MARK, LLC_N };
 enum { LALIGN_LEFT, LALIGN_CENTER, LALIGN_RIGHT };
 enum { LVALIGN_TOP, LVALIGN_MIDDLE, LVALIGN_BOTTOM, LVALIGN_CAPS };
 enum { LOVER_DOTS, LOVER_SCROLL, LOVER_CLIP };
-enum { LSTYLE_THEME, LSTYLE_BAR, LSTYLE_SEGMENTS, LSTYLE_TEXT };   /* a progress bar's (TEXT: characters, "#."); the cover's shadow: THEME, NONE, HARD */
+enum { LSTYLE_THEME, LSTYLE_BAR, LSTYLE_SEGMENTS, LSTYLE_TEXT, LSTYLE_WAVE };   /* a progress bar's (TEXT: characters, "#."; WAVE: the song's waveform, in bars) */
 enum { LSHADOW_THEME, LSHADOW_NONE, LSHADOW_HARD };
 enum { LSEL_THEME, LSEL_PILL, LSEL_BAR, LSEL_OUTLINE, LSEL_UNDERLINE, LSEL_LINES, LSEL_NONE };   /* a list's selection (outline, underline, lines: lines, no fill; none: nothing behind it) */
 enum { LEDGE_NONE, LEDGE_LEFT, LEDGE_RIGHT };              /* a line at a row's left or right edge */
@@ -190,7 +192,8 @@ typedef struct {
     uint8_t  face;                     /* LFACE_*: the theme's font, or its [font] extra (at font_px) */
     uint8_t  upper;                    /* "case = upper": shown in capitals */
     uint8_t  hide;                     /* an [icons] row's "hide = ...": the icons left out, LAYOUT_ICON_* bits */
-    uint8_t  bars;                     /* a meter's bars, 2 to 32 (its segments, gap, color and bg as a progress bar's) */
+    uint8_t  bars;                     /* a meter's bars, 2 to 32 (its segments, gap, color and bg as a progress bar's); a wave's
+                                        * (style = wave), 8 to LAYOUT_WAVE_BARS_MAX (0: as many 2 px wide as fit) */
     uint8_t  peak;                     /* ...and "peak = yes": a segment held at each bar's top a moment (marker_color) */
     int16_t  from, to;                 /* a dial's hand: its angle at none and at all of its value, degrees clockwise from 12 o'clock */
     uint8_t  hand, dot, inner;         /* ...a dot (LHAND_DOT) or a needle; the dot's size or the needle's width; where a needle starts */
@@ -242,6 +245,13 @@ typedef struct {
     /* a backdrop: the cover blurred (blur, 1 to 10: how much) and darkened (dim, 0 to 90 %) to fill its box */
     uint8_t  blur, dim;
 } layout_elem_t;
+
+/* The value an element follows (LSRC_*): a bar's or a dial's source, or a strip's (an image's "source");
+ * -1: none */
+static inline int layout_source(const layout_elem_t *e)
+{
+    return e->kind == LK_IMAGE ? e->follow - 1 : e->kind == LK_PROGRESS || e->kind == LK_DIAL ? e->source : -1;
+}
 
 /* The header's place and size, as a theme's header.layout says ([screen] height, place, show): every
  * other screen's area (Now Playing's, the lists', Home's ...) is what it leaves of the screen, under it
@@ -387,7 +397,6 @@ int layout_grid_cover(const layout_t *l, int name_h);
  * (layout_header) leaves of the screen. A list's is one row's cell, which depends on its rows, a
  * Now Playing without the header is the whole screen, and the header's is its own height:
  * layout_cell says it for a layout. */
-void layout_area(layout_screen_t screen, int *w, int *h);
 void layout_cell(const layout_t *l, int *w, int *h);
 /* A tiled Home's tile (its cell): as wide as the room between the margins and
  * gaps allows its columns, as high as a tile row's pitch less the gap */
@@ -415,8 +424,8 @@ const char *layout_builtin(layout_screen_t screen);
 /* ---------- a theme's layouts: its folder's files, with their pictures ---------- */
 
 /* A theme's pictures are PNGs no larger than the screen, and together take at
- * most this much memory once read: 2 bytes a pixel, 4 with transparency. Only
- * the theme in use has its pictures in memory. */
+ * most this much memory once read: 2 bytes a pixel, 3 with transparency
+ * (layout_picture_bytes). Only the theme in use has its pictures in memory. */
 #define LAYOUT_PICTURE_BUDGET   (600 * 1024)
 #define LAYOUT_PICTURE_FILE_MAX (512 * 1024)
 #define LAYOUT_PICTURES_MAX     48         /* different pictures a theme names, all its layouts together */
@@ -426,6 +435,9 @@ const char *layout_builtin(layout_screen_t screen);
 /* A PNG's size and whether it has transparency, from the start of its file.
  * 0, or -1 (not there, not a PNG). */
 int layout_png_info(const char *path, int *w, int *h, int *alpha);
+/* What a picture takes in memory as the player keeps it, bytes: 2 a pixel, 3 with transparency
+ * (RGB565A8: the checks' count towards LAYOUT_PICTURE_BUDGET, and the player's) */
+static inline long layout_picture_bytes(int w, int h, int alpha) { return (long)w * h * (alpha ? 3 : 2); }
 
 enum { LAYOUT_NONE, LAYOUT_OK, LAYOUT_WARN, LAYOUT_REFUSED };
 typedef struct {
@@ -482,6 +494,10 @@ size_t layout_expand(const char *tmpl, const char *const *values, char *out, siz
 int layout_names_np(const layout_t *l);
 /* ...one of its parts is shown, or looks another way, by the state `flag` (LF_cover) */
 int layout_names_flag(const layout_t *l, int flag);
+/* ...it shows the song's waveform, or goes by whether it is known (a progress
+ * bar with style = wave, the state wave). No layout of a theme that does: no
+ * waveform is looked up or measured (player/waver.h). */
+int layout_shows_wave(const layout_t *l);
 /* It shows a line of the lyrics: {lyric} or {lyric_next} in a text (or a state's), or the lyric state */
 int layout_names_lyric(const layout_t *l);
 /* A text in capitals, in place ("case = upper"): Latin (Latin-1 and Extended-A), Greek and

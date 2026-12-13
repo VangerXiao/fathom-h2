@@ -65,6 +65,7 @@
 #include "audio/gain.h"
 #include "ui/sound_text.h"
 #include "audio/output.h"
+#include "library/cue.h"
 #include "library/library.h"
 #include "net/radiodir.h"
 #include "net/podcast.h"
@@ -503,7 +504,8 @@ static void sim_language_set(const char *name)
 }
 /* Settings > About > Check for updates: a newer release on offer; the steps
  * go by at a press (the simulator has no network) */
-static ui_update_t g_sim_upd = {.state = UI_UPD_IDLE, .current = "v0.7.0", .latest = "v0.8.0", .size = 16234567};
+static ui_update_t g_sim_upd = {.state = UI_UPD_IDLE, .current = "v0.7.0", .latest = "v0.8.0", .size = 16234567,
+                                .notes = "Updates over Wi-Fi\nA sleep timer\n  in quick settings too\nFaster starts"};
 static void sim_update_state(ui_update_t *st) { *st = g_sim_upd; }
 
 /* Settings > Interface > Language packs, with a stand-in for the download:
@@ -739,6 +741,23 @@ static const ui_hooks_t g_hooks = {.about = sim_about, .rescan = sim_rescan, .sc
 
 static void cue_sample(void);
 
+/* The playing song's waveform (player/waver.h), waited for up to 3 s: a
+ * picture or a check of Now Playing has it, as any play after a song's first
+ * has. Nothing to wait for on the radio, a stream, or a file that isn't there. */
+static void sim_wave_settle(void)
+{
+    waver_t *w = g_player ? player_waver(g_player) : NULL;
+    if (!w) return;
+    player_now_t now;
+    player_now(g_player, &now);
+    if (!now.active || now.radio || now.podcast_stream) { ui_tick(); return; }
+    char file[1024];
+    const char *real = cue_part_file(now.track.path, file, sizeof file);
+    if (!real || access(real, R_OK)) { ui_tick(); return; }
+    for (int i = 0; i < 300 && !waver_get(w, NULL, NULL); i++) usleep(10000);
+    ui_tick();
+}
+
 /* ---- headless screenshots ---- */
 
 static uint8_t g_fb[UI_W * UI_H * 2] __attribute__((aligned(64)));   /* (LVGL asserts an aligned buffer) */
@@ -778,7 +797,7 @@ static int write_bmp(const char *path, const lv_draw_buf_t *buf)
 /* The screens the pictures are taken of (ui_show.inc), in order (and --bench's
  * FATHOM_BENCH_SCREENS: each looked at, at rest) */
 static const char *const screens[] = {"home", "albums", "tracks", "playlists", "playlist", "nowplaying", "themes",
-                                      "quick", "context", "info", "queue",
+                                      "quick", "context", "info", "queue", "queueback",
                                       "lyrics", "lyricsahead", "lyricsplain", "lyricsmore", "lyricsnone",   /* (while the song cued is the one playing) */
                                       "glyphs", "search",
                                       "artists", "artist", "artistsongs", "albumartists", "homeedit",
@@ -797,6 +816,19 @@ static const char *const screens[] = {"home", "albums", "tracks", "playlists", "
                                       "cv-tracks", "cv-artist", "cv-artistsongs", "cv-playlist", "cv-queue",
                                       "welcome", "welcomeend", "abouttips", "rescanlooking", "rescanchecking", "rescan", "rescanalbums", "rescanworking", "rescancovers",
                                       "favourites", "favalbums", "favartists", "favplaylists", "npfavs", "favempty"};
+
+/* The pictures' clock stands still (LVGL is given none), so a slide a key started is
+ * caught at its first frame. For the screens whose picture is of where a slide ends (the
+ * Queue turned back, What's new turned to its end): 400 ms pass on a clock of their own,
+ * which then stands still again. */
+static uint32_t g_still_ms;
+static uint32_t still_tick(void) { return g_still_ms; }
+static void shot_settle(void)
+{
+    if (lv_tick_get() > g_still_ms) g_still_ms = lv_tick_get();
+    lv_tick_set_cb(still_tick);
+    for (int i = 0; i < 80; i++) { g_still_ms += 5; lv_timer_handler(); }
+}
 
 static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts)
 {
@@ -920,6 +952,17 @@ static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts
                     player_radio_set_info(g_player, "Some Artist", "A song on the radio", NULL);
                 }
                 ui_show("nowplaying");
+            } else if (!strcmp(screens[s], "queueback")) {   /* the Queue three songs into all of them, turned back: those heard, greyed */
+                lib_list_t songs = {0};                      /* (all the songs: the sample's album may have two) */
+                if (g_player && g_lib && library_list(g_lib, LIB_SONGS, 0, &songs) > 3) player_cue(g_player, songs.ids, songs.n, 3);
+                library_list_free(&songs);
+                ui_tick();
+                ui_show("queue");
+                advance(300);
+                shot_settle();
+                for (int k = 0; k < 3; k++) { ui_key(UI_KEY_UP); shot_settle(); }
+                ui_key(UI_KEY_DOWN);                         /* (the highlight on one heard, greyed rows on both sides of it) */
+                shot_settle();
             } else if (!strcmp(screens[s], "npfavs")) {   /* (a song, not the episode the podcasts' pictures left) */
                 cue_sample();
                 ui_show(screens[s]);
@@ -972,6 +1015,7 @@ static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts
                         ui_update_t u = st[k].u;
                         snprintf(u.current, sizeof u.current, "%s", g_sim_upd.current);
                         snprintf(u.latest, sizeof u.latest, "%s", g_sim_upd.latest);
+                        snprintf(u.notes, sizeof u.notes, "%s", g_sim_upd.notes);
                         u.size = g_sim_upd.size;
                         g_sim_upd = u;
                     }
@@ -1055,7 +1099,10 @@ static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts
                     fclose(wf);
                 }
                 ui_set_whats_new(wt[0] ? wv : SIM_WHATS_NEW_VERSION, wt[0] ? wt : SIM_WHATS_NEW, 1);
-                if (!strcmp(screens[s], "whatsnewend")) for (int k = 0; k < 8; k++) ui_key(UI_KEY_DOWN);
+                if (!strcmp(screens[s], "whatsnewend")) {
+                    for (int k = 0; k < 96; k++) ui_key(UI_KEY_DOWN);
+                    shot_settle();                           /* (the points slide there) */
+                }
             } else if (!strcmp(screens[s], "aboutwn")) {  /* Settings > About, its What's new row */
                 ui_set_whats_new(SIM_WHATS_NEW_VERSION, SIM_WHATS_NEW, 0);
                 ui_show("about");
@@ -1079,7 +1126,10 @@ static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts
             } else if (!strncmp(screens[s], "welcome", 7)) {   /* a fresh install's (and turned to the end) */
                 ui_show("home");
                 ui_show_welcome();
-                if (!strcmp(screens[s], "welcomeend")) for (int k = 0; k < 8; k++) ui_key(UI_KEY_DOWN);
+                if (!strcmp(screens[s], "welcomeend")) {
+                    for (int k = 0; k < 96; k++) ui_key(UI_KEY_DOWN);
+                    shot_settle();
+                }
             } else if (!strcmp(screens[s], "abouttips")) {     /* Settings > About, its Tips row */
                 ui_show("about");
             } else if (!strncmp(screens[s], "cv-", 3)) {   /* Covers in lists: Albums, songs (then back) */
@@ -1167,6 +1217,7 @@ static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts
                 for (uint32_t c = 0; c < n_lifted; c++) lifted[c] = lv_obj_get_child(lv_layer_top(), (int32_t)c);
                 for (uint32_t c = 0; c < n_lifted; c++) lv_obj_set_parent(lifted[c], what);
             }
+            sim_wave_settle();
             lv_obj_update_layout(what);
             lv_draw_buf_t *img = lv_snapshot_take(what, LV_COLOR_FORMAT_RGB888);
             for (uint32_t c = 0; c < n_lifted; c++) lv_obj_set_parent(lifted[c], lv_layer_top());
@@ -1174,10 +1225,13 @@ static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts
             char path[1024];
             snprintf(path, sizeof path, "%s/%s-%s.bmp", dir, slug[t], screens[s]);
             if (write_bmp(path, img)) { fprintf(stderr, "cannot write %s\n", path); return 1; }
+            /* (a hint that names a key with its brackets on: one that missed tr_keys) */
+            if (ui_test_raw_key()) fprintf(stderr, "KEY IN BRACKETS on %s: %s\n", screens[s], ui_test_raw_key());
             lv_draw_buf_destroy(img);
             if (sample) lv_obj_delete(sample);
-            if (!strcmp(screens[s], "radionp") || !strncmp(screens[s], "rdirnp", 6) || !strcmp(screens[s], "rdirrandom"))
-                cue_sample();   /* off the radio for the next theme */
+            if (!strcmp(screens[s], "radionp") || !strncmp(screens[s], "rdirnp", 6) || !strcmp(screens[s], "rdirrandom") ||
+                !strcmp(screens[s], "queueback"))
+                cue_sample();   /* off the radio for the next theme (the Queue turned back: the sample song again for the next screen) */
             if (!strcmp(screens[s], "purenp")) sim_pure_toggle();   /* (off again) */
             g_dir_fail = 0;
             if (g_dir_slow) { g_dir_slow = 0; ui_show("home"); }   /* (the request dropped) */
@@ -1256,7 +1310,7 @@ static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts
         for (char *save = NULL, *tok = strtok_r(own_list, ",", &save); tok && n_own < 32; tok = strtok_r(NULL, ",", &save)) own[n_own++] = tok;
     }
     for (int t = 4; t < g_n_themes; t++) {
-        /* Fathom's own folders (Hifi system, Nocturne, Shell, Side B) only when no --themes folder is named: given one,
+        /* Fathom's own folders (Hifi system, Nocturne, Shell, Side B, Undertow) only when no --themes folder is named: given one,
          * its themes alone are drawn (tools/release/make-assets.py draws one theme at a time) */
         if (themes[t].builtin && strcmp(g_sim_themes, SIM_THEMES_DEFAULT)) continue;
         if (themes[t].status == THEME_ERROR) {
@@ -1298,6 +1352,17 @@ static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts
             } else if (!strcmp(what, "volume")) {             /* the volume's pop-up over Albums: where the area puts it */
                 ui_show("albums");
                 ui_volume(60, 100, -2000, NULL, 1);
+            } else if (!strcmp(what, "queueback")) {          /* the Queue turned back onto a song heard (FATHOM_SIM_SCREENS) */
+                lib_list_t songs = {0};
+                if (g_player && g_lib && library_list(g_lib, LIB_SONGS, 0, &songs) > 3) player_cue(g_player, songs.ids, songs.n, 3);
+                library_list_free(&songs);
+                ui_tick();
+                ui_show("queue");
+                advance(300);
+                shot_settle();
+                for (int k = 0; k < 3; k++) { ui_key(UI_KEY_UP); shot_settle(); }
+                ui_key(UI_KEY_DOWN);
+                shot_settle();
             } else {
                 ui_show(what);
             }
@@ -1310,6 +1375,7 @@ static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts
                     lifted[n_lifted++] = lv_obj_get_child(lv_layer_top(), (int32_t)c);
             for (uint32_t k = 0; k < n_lifted; k++) lv_obj_set_parent(lifted[k], lv_screen_active());
             lv_obj_update_layout(lv_screen_active());
+            sim_wave_settle();
             lv_draw_buf_t *img = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB888);
             for (uint32_t k = 0; k < n_lifted; k++) {
                 lv_obj_set_parent(lifted[k], lv_layer_top());
@@ -2246,6 +2312,54 @@ static void uc_row(int row)
     advance(300);
 }
 
+/* The sleep timer's length is set with the wheel: <Play> on its row, then every
+ * step is 5 minutes, from Off up to 2 hours (then the end of the album, when
+ * what plays has one) and back down to Off; <Play> again and the wheel moves
+ * through the rows as before. (<Play> went round six fixed lengths.) */
+static void uc_sleep_wheel(void)
+{
+    ui_show("home");
+    advance(300);
+    ui_key(UI_KEY_MENU_LONG);                     /* quick settings */
+    advance(300);
+    int r = ui_test_row("Sleep timer");
+    if (r < 0 || !g_player) { UC(0); printf("sleep wheel: no row\n"); ui_show("home"); advance(300); return; }
+    player_set_sleep(g_player, 0);
+    uc_row(r);
+    int off = !strcmp(ui_test_row_meta(r), "Off");
+    ui_key(UI_KEY_OK);
+    advance(100);
+    int mode = !strcmp(ui_test_row_meta(r), "< Off >") && player_sleep_minutes(g_player) == 0;
+    for (int i = 0; i < 3; i++) { ui_key(UI_KEY_DOWN); advance(100); }
+    int up = !strcmp(ui_test_row_meta(r), "< 15 min >") && player_sleep_minutes(g_player) == 15;
+    ui_key(UI_KEY_UP);
+    advance(100);
+    int down = !strcmp(ui_test_row_meta(r), "< 10 min >") && player_sleep_minutes(g_player) == 10;
+    for (int i = 0; i < 30; i++) { ui_key(UI_KEY_DOWN); advance(100); }
+    int m = player_sleep_minutes(g_player);
+    int top = (m == 120 && !strcmp(ui_test_row_meta(r), "< 120 min >")) ||
+              (m == PLAYER_SLEEP_END_ALBUM && !strcmp(ui_test_row_meta(r), "< End of album >"));
+    for (int i = 0; i < 30; i++) { ui_key(UI_KEY_UP); advance(100); }
+    int bottom = player_sleep_minutes(g_player) == 0 && !strcmp(ui_test_row_meta(r), "< Off >");
+    ui_key(UI_KEY_DOWN);
+    advance(100);
+    ui_key(UI_KEY_OK);                            /* done */
+    advance(100);
+    int sel = -1;
+    int kept = player_sleep_minutes(g_player) == 5 && !strcmp(ui_test_row_meta(r), "5 min left");
+    ui_key(UI_KEY_UP);                            /* the wheel is the list's again */
+    advance(300);
+    int rows = ui_list_state(&sel, NULL, NULL) && sel == r - 1 && player_sleep_minutes(g_player) == 5;
+    UC(off && mode && up && down && top && bottom && kept && rows);
+    if (!(off && mode && up && down && top && bottom && kept && rows))
+        printf("sleep wheel: off %d, mode %d, up %d, down %d, top %d (%d), bottom %d, kept %d, rows %d\n",
+               off, mode, up, down, top, m, bottom, kept, rows);
+    player_set_sleep(g_player, 0);
+    ui_key(UI_KEY_BACK);
+    ui_show("home");
+    advance(300);
+}
+
 /* An album without a cover: a plain square of the theme's surface colour in
  * Albums. (It was filled with the low 16 bits of the colour's 24, read as a
  * pixel: a blue square on a dark theme, a salmon one on a light one. The
@@ -2571,26 +2685,28 @@ static void uc_more_menus(void)
 }
 
 /* U4: a list that gets shorter by itself takes its selection with it. The
- * queue's last row when the song ends (the selection stayed past the end:
- * <Play> and <Menu> did nothing); Search under quick settings when a rescan
- * drops a song it had found (its results were only read again with Search on
- * top: the song's row stayed, empty). */
+ * queue's last row when the queue is cleared from another row's menu... the
+ * Queue itself no longer gets shorter when a song ends (the song stays in it,
+ * greyed): its rows and the selection stay as they were. Search under quick
+ * settings when a rescan drops a song it had found (its results were only
+ * read again with Search on top: the song's row stayed, empty). */
 static void uc_shrink(void)
 {
     int sel = -1, n = 0, n0 = 0;
-    uc_cue(9);                                    /* Dawn: Dune and Dusk queued after it */
+    uc_cue(9);                                    /* Dawn: Dune and Dusk to come after it, nine heard before */
     ui_show("nowplaying");
     ui_show("queue");
     advance(400);
-    ui_list_state(NULL, &n, NULL);
-    UC(n == 2);
-    uc_row(1);
+    ui_list_state(&sel, &n, NULL);
+    UC(n == 12 && sel == 9);                      /* (the whole order, opened on the song playing) */
+    uc_row(11);
     player_next(g_player);                        /* (as when the song ends) */
     ui_tick();
     ui_tick_1s();
     advance(400);
     ui_list_state(&sel, &n, NULL);
-    UC(n == 1 && sel == 0 && ui_test_pill_row() == 0);
+    UC(n == 12 && sel == 11 && ui_test_pill_row() == 11);
+    UC(ui_test_row_dim(9) == 1 && ui_test_row_dim(10) == 0 && ui_test_row_dim(11) == 0);   /* Dawn heard, Dune playing */
     player_pause(g_player, 1);
 
     setenv("FATHOM_SIM_SEARCH", "dusk", 1);
@@ -2644,15 +2760,15 @@ static void uc_queue_menu(void)
 {
     int64_t dawn = uc_id("Dawn"), dune = uc_id("Dune");
     int sel = -1;
-    uc_cue(6);                                    /* Cedar: Clove, Coral, Dawn, Dune, Dusk after it */
+    uc_cue(6);                                    /* Cedar (row 6): Clove, Coral, Dawn, Dune, Dusk after it */
     ui_show("nowplaying");
     ui_show("queue");
     advance(400);
-    uc_row(2);
-    UC(dawn > 0 && player_queue_at(g_player, 2) == dawn);
+    uc_row(9);
+    UC(dawn > 0 && player_queue_at(g_player, 2) == dawn && player_order_at(g_player, 9) == dawn);
     ui_key(UI_KEY_MENU);                          /* Play now, Move, Remove from queue, Clear queue */
     advance(400);
-    player_next(g_player);                        /* the song ends: Dawn is the second row now */
+    player_next(g_player);                        /* the song ends: Dawn is the second to come now */
     ui_tick();
     uc_row(2);
     ui_key(UI_KEY_OK);                            /* Remove from queue */
@@ -2664,7 +2780,7 @@ static void uc_queue_menu(void)
     ui_show("nowplaying");
     ui_show("queue");
     advance(400);
-    uc_row(2);
+    uc_row(9);
     ui_key(UI_KEY_MENU);
     advance(400);
     uc_row(1);
@@ -2675,11 +2791,15 @@ static void uc_queue_menu(void)
     ui_tick_1s();
     advance(400);
     ui_list_state(&sel, NULL, NULL);
-    UC(sel == 1 && ui_test_pill_row() == 1);      /* the highlight went up with it */
+    UC(sel == 9 && ui_test_pill_row() == 9);   /* the highlight stays on it (its row is the same) */
     ui_key(UI_KEY_UP);
     advance(400);
     ui_list_state(&sel, NULL, NULL);
-    UC(uc_queued(dawn) == 0 && uc_queued(dune) == 2 && sel == 0);
+    UC(uc_queued(dawn) == 0 && uc_queued(dune) == 2 && sel == 8);
+    ui_key(UI_KEY_UP);                            /* the first to come already: not above the song playing */
+    advance(400);
+    ui_list_state(&sel, NULL, NULL);
+    UC(uc_queued(dawn) == 0 && sel == 8 && player_order_pos(g_player) == 7);
     ui_key(UI_KEY_OK);
     /* a long Back while moving: Now playing, the song where it was dropped */
     ui_key(UI_KEY_MENU);
@@ -2713,6 +2833,79 @@ static void uc_queue_menu(void)
     advance(400);
 }
 
+/* The Queue is the whole play order. It opens on the song playing, its first row when the
+ * songs after it fill the page; the ones heard already are above it, greyed (the one under
+ * the highlight too), and the mark is on the one playing. <Play> on one heard already
+ * plays it again, the songs after it to come again; on the one playing, Now Playing as it
+ * is. The menu of one heard already has Play now and neither Move nor Remove; the playing
+ * one's none of the three. A selection left on the song playing goes on with it, and the
+ * list too. */
+static void uc_queue_history(void)
+{
+    int sel = -1, n = 0;
+    int64_t aster = uc_id("Aster");
+    uc_cue(3);                                    /* the fourth of the twelve */
+    ui_show("nowplaying");
+    ui_show("queue");
+    advance(400);
+    int depth = ui_list_state(&sel, &n, NULL);
+    UC(n == 12 && sel == 3 && ui_test_top() == 3 && ui_test_pill_row() == 3);   /* opened on it, the first row shown */
+    UC(ui_test_row_dim(3) == 0 && ui_test_row_dim(4) == 0 && ui_test_mark() > 0);
+    ui_key(UI_KEY_UP);                            /* a turn up: one heard already, */
+    advance(400);
+    ui_list_state(&sel, NULL, NULL);
+    UC(sel == 2 && ui_test_top() == 2 && ui_test_row_dim(2) == 1 && ui_test_row_dim(3) == 0);   /* (greyed under the highlight too) */
+    /* ...but less there than off it: dark words on the mint highlight at half read 2.7 to 1 (2026-12-13) */
+    UC(ui_test_row_opa_at(2) > 170 && ui_test_row_opa_at(2) <= 204);
+    ui_key(UI_KEY_UP);
+    advance(400);
+    UC(ui_test_top() == 1 && ui_test_row_dim(1) == 1 && ui_test_row_dim(2) == 1 && ui_test_row_dim(3) == 0);
+    UC(ui_test_row_opa_at(1) > 170 && ui_test_row_opa_at(2) == 127);   /* (off the highlight again: half) */
+    ui_key(UI_KEY_MENU);                          /* its menu: played again, but its place is past */
+    advance(400);
+    UC(ui_test_ctx_row("Play now") == 0 && ui_test_ctx_row("Move") < 0 && ui_test_ctx_row("Remove from queue") < 0 &&
+       ui_test_ctx_row("Clear queue") >= 0);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(aster > 0 && player_order_at(g_player, 1) == aster);
+    ui_key(UI_KEY_OK);                            /* <Play> on it: that song again, Now Playing shown, */
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0 && player_order_pos(g_player) == 1 && uc_index() == 1);
+    UC(player_order_len(g_player) == 12 && player_queue_len(g_player) == 10);   /* ...and all after it to come again */
+    player_pause(g_player, 1);
+    ui_key(UI_KEY_BACK);                          /* the Queue again: on it, the first row */
+    advance(400);
+    UC(ui_list_state(&sel, &n, NULL) == depth && n == 12 && sel == 1 && ui_test_top() == 1);
+    UC(ui_test_row_dim(0) == 0 || ui_test_top() > 0);            /* (the one before it: above, not shown) */
+    ui_key(UI_KEY_MENU);                          /* the one playing: nothing to play, move or take out */
+    advance(400);
+    UC(ui_test_ctx_row("Play now") < 0 && ui_test_ctx_row("Move") < 0 && ui_test_ctx_row("Remove from queue") < 0 &&
+       ui_test_ctx_row("Clear queue") >= 0);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    player_next(g_player);                        /* the song ends with the selection on it: both go on */
+    ui_tick();
+    ui_tick_1s();
+    advance(400);
+    ui_list_state(&sel, NULL, NULL);
+    UC(player_order_pos(g_player) == 2 && sel == 2 && ui_test_top() == 2 && ui_test_pill_row() == 2);
+    ui_key(UI_KEY_DOWN);                          /* ...but a selection moved off it stays where it was put */
+    advance(400);
+    player_next(g_player);
+    ui_tick();
+    ui_tick_1s();
+    advance(400);
+    ui_list_state(&sel, NULL, NULL);
+    UC(player_order_pos(g_player) == 3 && sel == 3 && ui_test_top() == 2 && ui_test_row_dim(2) == 1);
+    ui_key(UI_KEY_OK);                            /* <Play> on the one playing: Now Playing, the song as it is */
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0 && player_order_pos(g_player) == 3);
+    player_queue_clear(g_player);                 /* (the one song alone, as the checks after this one expect) */
+    player_pause(g_player, 1);
+    ui_show("home");
+    advance(400);
+}
+
 /* <Menu> on what is shown, then <Play> on its action `label`; 0 if it was there */
 static int uc_menu(const char *label)
 {
@@ -2738,7 +2931,7 @@ static void uc_piles(void)
     advance(400);
     for (int i = 0; i < 10; i++) {
         UC(uc_menu("Show queue") == 0);
-        UC(ui_list_state(NULL, &n, NULL) == 2 && n == 11);       /* Home and the Queue */
+        UC(ui_list_state(NULL, &n, NULL) == 2 && n == 12);       /* Home and the Queue */
         ui_key(UI_KEY_BACK_LONG);
         advance(400);
         UC(ui_list_state(NULL, NULL, NULL) == 0);
@@ -5338,7 +5531,11 @@ static void uc_song_theme(void)
            "[text d]\nx = 180\ny = 14\ntext = D {folder}\n"
            "[text p]\nx = 220\ny = 14\ntext = PLAYING\nwhen = playing\n"
            "[text c]\nright = 4\ny = 0\ntext = {clock}\n");
-    uc_put("uc-themes/" UC_SONG "/list.layout", "[layout]\nformat = 1\n[list]\ncolor.opens_more = #FF0000\n");
+    uc_put("uc-themes/" UC_SONG "/list.layout", "[layout]\nformat = 1\n[list]\ncolor.opens_more = #FF0000\n"
+                                              /* (a box in each row with a ground in one state only (so a border: a box
+                                               * needs one or the other), and one with its own: uc_opens_more) */
+                                              "[box sel]\nx = 0\ny = 0\nw = 5\nh = 5\nborder = 1\nborder_color = #FF00FF\nbg.selected = #00FF00\n"
+                                              "[box own]\nx = 4\ny = 0\nw = 3\nh = 3\nbg = #0000FF\nbg.selected = #00FF00\n");
     int n = ui_load_themes(FATHOM_ASSETS_DIR, "uc-themes", found, UI_MAX_THEMES);
     for (int i = 0; i < n && g_n_themes < UI_MAX_THEMES; i++)
         if (!strcmp(found[i].name, UC_SONG)) g_themes[g_n_themes++] = found[i];
@@ -5376,6 +5573,21 @@ static void uc_pane_theme(void)
         if (!strcmp(found[i].name, UC_PANE)) g_themes[g_n_themes++] = found[i];
 }
 
+/* One more: every cover in two colours, in dots of 2 px (uc_covers_ink) */
+#define UC_INK "Ink Check"
+static void uc_ink_theme(void)
+{
+    static theme_t found[UI_MAX_THEMES];
+    if (mkdir("uc-themes/" UC_INK, 0755)) return;
+    uc_put("uc-themes/" UC_INK "/theme.ini", "[theme]\nname = " UC_INK "\nlicence = CC0\nformat = 1\nbase = dark\n[color]\n"
+                                            "bg = #101010\nsurface = #303030\ntext = #F0F0F0\ntext_muted = #B0B0B0\n"
+                                            "select_bg = #F0F0F0\nselect_fg = #101010\nsignal = #80D0FF\n"
+                                            "[covers]\nstyle = dither\ndot = 2\n");
+    int n = ui_load_themes(FATHOM_ASSETS_DIR, "uc-themes", found, UI_MAX_THEMES);
+    for (int i = 0; i < n && g_n_themes < UI_MAX_THEMES; i++)
+        if (!strcmp(found[i].name, UC_INK)) g_themes[g_n_themes++] = found[i];
+}
+
 /* A theme's place in the list, by its name (-1: none) */
 static int uc_theme(const char *name)
 {
@@ -5384,17 +5596,18 @@ static int uc_theme(const char *name)
     return -1;
 }
 
-/* Fathom's own themes that are folders: Hifi system, Nocturne, Shell, Side A and
- * Side B come after the four files, by name, as Fathom's own (never edited or deleted), with
+/* Fathom's own themes that are folders: Hifi system, Nocturne, Shell, Side A, Side B
+ * and Undertow come after the four files, by name, as Fathom's own (never edited or deleted), with
  * their folders, and their layouts are used: Side B's lists have seven rows. (Side A is in
  * Fathom's own code only: not in its public copy, nor on a release's card.) */
 static void uc_builtin_folders(void)
 {
-    int a = uc_theme("Side A") >= 0, nb = 8 + a;
+    int a = uc_theme("Side A") >= 0, nb = 9 + a;
     UC(g_n_themes >= nb);
     if (g_n_themes < nb) return;
     UC(!strcmp(g_themes[4].name, "Hifi system") && !strcmp(g_themes[5].name, "Nocturne") && !strcmp(g_themes[6].name, "Shell")
-       && (!a || !strcmp(g_themes[7].name, "Side A")) && !strcmp(g_themes[7 + a].name, "Side B"));
+       && (!a || !strcmp(g_themes[7].name, "Side A")) && !strcmp(g_themes[7 + a].name, "Side B")
+       && !strcmp(g_themes[8 + a].name, "Undertow"));
     for (int i = 0; i < nb; i++) UC(g_themes[i].builtin && !g_themes[i].file[0]);
     /* (the four files: Fathom's themes folder for their pictures, their layouts named after them) */
     UC(theme_folder(&g_themes[0]) && !strcmp(g_themes[0].own, "studio-mint") && !strcmp(g_themes[3].own, "pixel-pastel"));
@@ -6497,6 +6710,40 @@ static void uc_marks(void)
     int again = ui_test_mark();
     UC(again == 2);
     if (playing != 2 || paused != 4 || again != 2) printf("marks: rows playing %d, paused %d, playing again %d\n", playing, paused, again);
+    /* The paused picture cut short on the card (its header whole, so the layout passes; its
+     * pixels can't be read): a list first shown while paused has the playing one, as tiles
+     * do (a row kept the picture it had: none) */
+    player_pause(g_player, 1);
+    ui_tick();
+    ui_tick_1s();
+    ui_show("home");
+    advance(300);
+    {
+        unsigned char head[33];                   /* (a PNG's signature and its IHDR) */
+        FILE *in = fopen(FATHOM_ASSETS_DIR "/../tests/data/themes/Layout Test/dot-pause.png", "rb");
+        size_t got = in ? fread(head, 1, sizeof head, in) : 0;
+        if (in) fclose(in);
+        FILE *out = fopen("uc-themes/" UC_DRAW "/pause.png", "wb");
+        if (out) { fwrite(head, 1, got, out); fclose(out); }
+        UC(got == sizeof head && out);
+    }
+    ui_set_theme(0);
+    ui_set_theme(a);
+    ui_show("songs");
+    advance(500);
+    int lost = ui_test_mark();
+    UC(lost == 2);
+    if (lost != 2) printf("marks: rows paused with the paused picture cut: %d (not 2)\n", lost);
+    uc_copy(FATHOM_ASSETS_DIR "/../tests/data/themes/Layout Test/dot-pause.png", "uc-themes/" UC_DRAW "/pause.png");
+    ui_set_theme(0);
+    ui_set_theme(a);
+    ui_show("songs");
+    advance(500);
+    UC(ui_test_mark() == 4);                      /* (back: the paused one again) */
+    player_pause(g_player, 0);
+    ui_tick();
+    ui_tick_1s();
+    advance(300);
     const int th[3] = {a, b, tl}, want[3] = {2 | 8, 0, 1};
     for (int k = 0; k < 3; k++) {
         ui_set_theme(th[k]);
@@ -6774,6 +7021,222 @@ static void uc_song_header(void)
 
 /* Rows that open more (the opens_more state, Song Check's red): an album, a Settings page;
  * not a song, nor a setting that changes in place */
+/* The open page's row that reads `text`: 1 it ends in the arrow, 0 it doesn't, -1 no such row */
+static int uc_arrow(const char *text)
+{
+    int r = ui_test_row(text);
+    return r < 0 ? -1 : ui_test_row_arrow(r);
+}
+
+/* A row that opens another page ends in an arrow, on every page of Settings and not
+ * only on the lists of settings: Keys with screen off had none, nor the editor a new
+ * theme or EQ opens in, an EQ's name and its bands, a theme's name and its colours.
+ * The rows that act where they are have none. And each such row does open a page. */
+/* Home's Queue: on nobody's Home until shown (an update adds no line to it, nor a word to
+ * home.items), in Settings > Interface > Home screen items right after Now playing, Hidden. Shown, it
+ * is the row after Now playing, its name alone (no numbers beside it); <Play> opens the queue (Now Playing's Menu > Show queue) and <Back> comes back to Home. */
+static void uc_home_queue(void)
+{
+    char was[512];
+    snprintf(was, sizeof was, "%s", settings_get("home.items", ""));
+    ui_set_theme(0);
+    settings_set("home.items", "nowplaying,shuffle,search,albums,settings");   /* (a Home from before the item) */
+    ui_show("homereload");
+    ui_show("home");
+    advance(400);
+    UC(ui_test_row("Now playing") >= 0 && ui_test_row("Queue") < 0);
+    UC(strstr(settings_get("home.items", ""), "queue") == NULL);
+    ui_show("homeedit");
+    advance(400);
+    int np = ui_test_row("Now playing"), q = ui_test_row("Queue");
+    UC(np >= 0 && q == np + 1 && !strcmp(ui_test_row_meta(q), "Hidden"));
+    settings_set("home.items", "nowplaying,queue,shuffle,search,albums,settings");
+    ui_show("homereload");
+    ui_show("home");
+    advance(400);                              /* (the checks before left a song of several cued: no new one here, which would land later) */
+    np = ui_test_row("Now playing");
+    q = ui_test_row("Queue");
+    UC(np >= 0 && q == np + 1);
+    UC(q >= 0 && !ui_test_row_meta(q)[0]);                                      /* (its name alone: no place in the queue beside it) */
+    UC(q >= 0 && ui_test_row_arrow(q) == 0 && ui_test_row_arrow(np) == 0);      /* (Home's rows: no arrow column; opens_more is the themes') */
+    int depth = ui_list_state(NULL, NULL, NULL);
+    UC(uc_open("Queue") == 0 && strstr(ui_test_title(), "Queue") && ui_list_state(NULL, NULL, NULL) == depth + 1);
+    UC(ui_test_row("Now playing") < 0);                                         /* (the queue's rows, not Home's) */
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth && ui_test_row("Queue") >= 0 && ui_test_row("Now playing") >= 0);   /* (Home again) */
+    settings_set("home.items", was);
+    ui_show("homereload");
+    ui_show("home");
+    advance(400);
+}
+
+static void uc_arrows(void)
+{
+    char was[160];
+    ui_set_theme(0);
+    ui_show("display");
+    advance(400);
+    UC(uc_arrow("Keys with screen off") == 1 && uc_arrow("Brightness") == 0);
+    snprintf(was, sizeof was, "%s", ui_test_title());
+    UC(uc_open("Keys with screen off") == 0 && strcmp(ui_test_title(), was) != 0);
+    ui_show("interface");
+    advance(400);
+    UC(uc_arrow("Theme") == 1 && uc_arrow("Cover flow") == 0);
+    ui_show("themes");
+    advance(400);
+    UC(uc_arrow("New basic theme") == 1 && uc_arrow("Studio Mint") == 0);
+    snprintf(was, sizeof was, "%s", ui_test_title());
+    UC(uc_open("New basic theme") == 0 && strcmp(ui_test_title(), was) != 0);
+    UC(uc_arrow("Colours") == 1 && uc_arrow("Corners") == 0);   /* (the editor it opened) */
+    UC(ui_test_row_arrow(0) == 1);                               /* (its name: typed again) */
+    ui_show("eqedit");
+    advance(400);
+    UC(ui_test_row_arrow(0) == 1 && ui_test_row_arrow(1) == 0 && ui_test_row_arrow(2) == 1);   /* the name, the preamp, a band */
+    ui_show("home");
+    advance(300);
+}
+
+/* Updates > What's new: the points of the release on offer, where the check read them from
+ * its notes (a row with the arrow, between the update and this version: it opens the points
+ * screen, titled with the new version); no such row where it didn't */
+static void uc_update_news(void)
+{
+    ui_update_t was = g_sim_upd;
+    g_sim_upd.state = UI_UPD_AVAILABLE;
+    ui_show("update");
+    advance(400);
+    int news = ui_test_row("What's new");
+    UC(news == 1 && ui_test_row_arrow(news) == 1 && ui_test_row("This version") == 2 && ui_test_row_arrow(2) == 0);
+    UC(ui_test_points() == -1);
+    UC(uc_open("What's new") == 0 && ui_test_points() == 4);     /* (its four points, the one under another too) */
+    UC(g_sim_upd.state == UI_UPD_AVAILABLE);                     /* (nothing started) */
+    ui_key(UI_KEY_BACK);
+    advance(300);
+    UC(ui_test_points() == -1 && ui_test_row("What's new") == 1);   /* put away: Updates again */
+    g_sim_upd.notes[0] = '\0';                                   /* a check that read no points */
+    ui_show("update");
+    advance(400);
+    UC(ui_test_row("What's new") == -1 && ui_test_row("This version") == 1);
+    g_sim_upd = was;
+    ui_show("home");
+    advance(300);
+}
+
+/* The points screen with more points than fit: the wheel moves it a line of text at a time (more
+ * stops than points), the points slide there (part of the way a moment after the key, a line cut
+ * by the window's edge only meanwhile) and rest with whole lines only; it stops at the end and
+ * comes back to the top; turned faster than it slides, it ends where the turns led */
+static void uc_points_scroll(void)
+{
+    ui_update_t was = g_sim_upd;
+    g_sim_upd.state = UI_UPD_AVAILABLE;
+    snprintf(g_sim_upd.notes, sizeof g_sim_upd.notes, "%s",
+             "The first point is long enough to take two lines of the screen at least\n"
+             "A short one\n"
+             "The third point is long too, so that it wraps and the list is taller than its room\n"
+             " A point under it, set in, with words enough to wrap as well\n"
+             "The fifth\n"
+             "The sixth point, again one that needs more than a single line to say what it says\n"
+             "The seventh\n"
+             "The last point of all, which the wheel has to reach before the hint changes");
+    ui_show("update");
+    advance(400);
+    UC(ui_test_points_y() == -1);
+    UC(uc_open("What's new") == 0 && ui_test_points() == 8);
+    UC(ui_test_points_y() == 0 && ui_test_points_cut() == 0);
+    ui_key(UI_KEY_UP);                                           /* at the top: nowhere to go */
+    advance(300);
+    UC(ui_test_points_y() == 0);
+    int y[100], n = 0, mid, cut_seen;
+    y[n++] = 0;
+    ui_key(UI_KEY_DOWN);
+    advance(40);                                                 /* a moment after the key: on its way, */
+    mid = ui_test_points_y();
+    cut_seen = ui_test_points_cut();
+    advance(300);                                                /* ...and there */
+    y[n++] = ui_test_points_y();
+    UC(mid > 0 && mid < y[1] && cut_seen == 1);
+    UC(y[1] >= 16 && y[1] <= 40 && ui_test_points_cut() == 0);   /* (a line of text down, not a point) */
+    for (int k = 0; k < 96 && n < 100; k++) {                    /* to the end: every stop further down, whole lines at each */
+        ui_key(UI_KEY_DOWN);
+        advance(300);
+        int at = ui_test_points_y();
+        if (at == y[n - 1]) break;
+        UC(at > y[n - 1] && at - y[n - 1] <= 48 && ui_test_points_cut() == 0);
+        y[n++] = at;
+    }
+    UC(n > 8 && n < 60);                                         /* (more stops than there are points) */
+    for (int k = n - 2; k >= 0; k--) {                           /* and back up, by the same stops */
+        ui_key(UI_KEY_UP);
+        advance(300);
+        UC(ui_test_points_y() == y[k] && ui_test_points_cut() == 0);
+    }
+    for (int k = 0; k < 3; k++) ui_key(UI_KEY_DOWN);             /* three turns at once: three lines down, in one slide */
+    advance(40);
+    mid = ui_test_points_y();
+    advance(300);
+    UC(n > 3 && mid > 0 && mid < y[3] && ui_test_points_y() == y[3] && ui_test_points_cut() == 0);
+    ui_key(UI_KEY_BACK);
+    advance(300);
+    UC(ui_test_points() == -1 && ui_test_points_y() == -1);
+    g_sim_upd = was;
+    ui_show("home");
+    advance(300);
+}
+
+/* 1 if text shows a key's name as the labels colour it (between the marks) and no bracket of one is left */
+static int uc_keys_marked(const char *text, const char *name)
+{
+    char marked[32], raw[32];
+    snprintf(marked, sizeof marked, "\x01%s\x02", name);
+    snprintf(raw, sizeof raw, "<%s>", name);
+    return text && strstr(text, marked) && !strstr(text, raw);
+}
+
+/* A key's name in a hint: without its brackets and in the theme's accent, wherever a hint is
+ * shown (a row's value, a toast, a help, an empty list's words, the points screen); a song's
+ * name that happens to read "<Play>" keeps its brackets. */
+static void uc_key_names(void)
+{
+    ui_set_theme(0);
+    ui_show("battery");                        /* a row's value: "Play: 7 days" */
+    advance(400);
+    int range = ui_test_row("Last 24 hours");
+    UC(range >= 0 && uc_keys_marked(ui_test_row_meta(range), "Play"));
+    UC(ui_test_raw_key() == NULL);
+    ui_show("display");                        /* a setting's help (Menu on it): "Press Play, then turn the wheel." */
+    advance(400);
+    uc_row(ui_test_row("Brightness"));
+    ui_key(UI_KEY_MENU);
+    advance(300);
+    UC(uc_keys_marked(ui_test_toast(), "Play"));
+    UC(ui_test_raw_key() == NULL);
+    ui_key(UI_KEY_BACK);
+    advance(300);
+    ui_show("search");                         /* the words under an empty search: "Scroll the wheel, Play types, ..." */
+    advance(400);
+    const char *e = ui_test_empty();
+    UC(uc_keys_marked(e, "Play") && uc_keys_marked(e, "Menu") && uc_keys_marked(e, "Back") && uc_keys_marked(e, "Prev") &&
+       uc_keys_marked(e, "Next"));
+    UC(ui_test_raw_key() == NULL);
+    ui_show("about");                          /* the points screen: Tips, each a key's use, and its hint */
+    advance(400);
+    UC(uc_open("Tips") == 0 && ui_test_points() > 0 && ui_test_raw_key() == NULL);
+    ui_key(UI_KEY_BACK);
+    advance(300);
+    ui_update_t was = g_sim_upd;               /* an update ready: "Play installs, Back cancels" */
+    g_sim_upd.state = UI_UPD_READY;
+    ui_show("update");
+    advance(400);
+    UC(ui_test_raw_key() == NULL);
+    g_sim_upd = was;
+    ui_show("update");
+    advance(300);
+    ui_show("home");
+    advance(300);
+}
+
 static void uc_opens_more(void)
 {
     int t = uc_theme(UC_SONG);
@@ -6782,7 +7245,18 @@ static void uc_opens_more(void)
     ui_set_theme(t);
     ui_show("albums");
     advance(400);
+    /* A row's box whose ground is a state's only (bg.selected, no bg, a border): there while the row is
+     * selected, gone when it no longer is (it stayed, on every row the selection had been
+     * on); one with a ground of its own goes back to that */
+    uint32_t g0 = 0, g1 = 0;
+    uc_row(0);
+    UC(ui_test_row_deco_bg("Alpha", 0, &g0) == 1 && g0 == 0x00FF00 && ui_test_row_deco_bg("Alpha", 1, &g1) == 1 && g1 == 0x00FF00);
     uc_row(1);                                    /* (the first row not selected) */
+    UC(ui_test_row_deco_bg("Alpha", 0, &g0) == 0);
+    UC(ui_test_row_deco_bg("Alpha", 1, &g1) == 1 && g1 == 0x0000FF);
+    uc_row(0);
+    UC(ui_test_row_deco_bg("Alpha", 0, &g0) == 1 && g0 == 0x00FF00);
+    uc_row(1);
     UC(ui_test_row_ink("Alpha", &ink) && ink == 0xFF0000);
     ui_show("songs");
     advance(400);
@@ -6898,7 +7372,7 @@ static void uc_home_hide(void)
     advance(400);
     ui_show("homeedit");
     advance(400);
-    uc_row(3);
+    uc_row(ui_test_row("Search"));                /* (its row, whatever items stand before it) */
     ui_key(UI_KEY_OK);                            /* shown again */
     advance(400);
     UC(strstr(settings_get("home.items", ""), "-search") == NULL);
@@ -7298,6 +7772,56 @@ static void uc_home_pane(void)
     advance(400);
 }
 
+/* A theme's [covers] style = dither: Now Playing's cover is drawn in the theme's two colours (here its text and its
+ * bg), both of them for a cover that goes from dark to light, in dots of the theme's size; with another theme the
+ * same cover has its own colours again (what was read is kept as it was). */
+static void uc_covers_ink(void)
+{
+    static uint16_t large[LIB_ART_LARGE * LIB_ART_LARGE], small[LIB_ART_SMALL * LIB_ART_SMALL];
+    int t = uc_theme(UC_INK);
+    unsigned a = 0, b = 0;
+    player_now_t now;
+    player_now(g_player, &now);
+    UC(t >= 0 && now.active && !now.radio && !now.podcast);
+    if (t < 0 || !now.active || now.radio || now.podcast) return;
+    int64_t album = now.track.album_id;
+    int had = library_album_cover(g_lib, album);
+    UC(had != LIB_COVER_FOUND && had != LIB_COVER_PICKED);
+    /* (a cover from black at its left to white at its right, in 32 greys) */
+    for (int y = 0; y < LIB_ART_LARGE; y++)
+        for (int x = 0; x < LIB_ART_LARGE; x++) {
+            int g = x * 32 / LIB_ART_LARGE;
+            large[y * LIB_ART_LARGE + x] = (uint16_t)(g << 11 | (g * 2) << 5 | g);
+        }
+    for (int y = 0; y < LIB_ART_SMALL; y++)
+        for (int x = 0; x < LIB_ART_SMALL; x++) {
+            int g = x * 32 / LIB_ART_SMALL;
+            small[y * LIB_ART_SMALL + x] = (uint16_t)(g << 11 | (g * 2) << 5 | g);
+        }
+    ui_set_theme(0);
+    ui_show("nowplaying");
+    advance(400);
+    UC(library_store_found_cover(g_lib, album, large, small) == 0);
+    ui_test_cover_changed(album);
+    advance(600);
+    UC(ui_test_np_cover_colours(NULL, NULL) == 3);            /* (as it is: its greys) */
+    ui_set_theme(t);
+    ui_show("nowplaying");
+    advance(600);
+    int n = ui_test_np_cover_colours(&a, &b);
+    UC(n == 2);                                               /* (0xF79E: #F0F0F0 in 16 bits; 0x1082: #101010) */
+    UC((a == 0x1082 && b == 0xF79E) || (a == 0xF79E && b == 0x1082));
+    UC(a == 0x1082);                                          /* (its top left corner, the darkest: the dark colour) */
+    ui_set_theme(0);
+    ui_show("nowplaying");
+    advance(600);
+    UC(ui_test_np_cover_colours(NULL, NULL) == 3);            /* (its greys again) */
+    UC(library_remove_found_cover(g_lib, album) == 0);
+    ui_test_cover_changed(album);
+    ui_show("home");
+    advance(400);
+}
+
 static void uc_album_grid(void)
 {
     int t = uc_theme(UC_GRID), x, y, covers, reads0, reads, sel, n;
@@ -7444,6 +7968,7 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_song_theme();                              /* (one more: a header that says what plays, uc_song_header) */
     uc_grid_theme();                              /* (one more: the albums as a grid, uc_album_grid) */
     uc_pane_theme();                              /* (one more: Home with a pane, uc_home_pane) */
+    uc_ink_theme();                               /* (one more: covers in two colours, uc_covers_ink) */
     ui_init(lv_screen_active(), themes, g_n_themes, fonts, 1, g_lib, g_player);
     ui_set_hooks(&g_hooks);
     ui_set_battery(86, 0);
@@ -7461,6 +7986,7 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_typing_media();
     uc_shrink();
     uc_queue_menu();
+    uc_queue_history();
     uc_more_menus();
     uc_favourites();
     uc_piles();
@@ -7469,6 +7995,7 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_wifi_starting();
     uc_line_out_warning();
     uc_covers_not_in_theme();
+    uc_sleep_wheel();
     uc_theme_folder_delete();
     uc_ask_time_zone();
     uc_more_rows_at_end();
@@ -7510,6 +8037,7 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_home_tiles();
     uc_album_grid();
     uc_home_pane();
+    uc_covers_ink();
     uc_builtin_folders();
     uc_themes_rescan();
     uc_theme_designer();
@@ -7535,6 +8063,11 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_footer_volume();
     uc_song_header();
     uc_opens_more();
+    uc_arrows();
+    uc_home_queue();
+    uc_update_news();
+    uc_points_scroll();
+    uc_key_names();
     uc_idle();
     uc_rows_kept();
     uc_font_pairs();
@@ -7566,6 +8099,19 @@ static int frame(const char *dir, const char *name)
     lv_draw_buf_destroy(img);
     printf("%s\n", path);
     return r;
+}
+
+/* A frame of what is over the screens (Lyrics, What's new: the top layer) */
+static void top_frame(const char *dir, const char *name)
+{
+    lv_obj_update_layout(lv_layer_top());
+    lv_draw_buf_t *img = lv_snapshot_take(lv_layer_top(), LV_COLOR_FORMAT_RGB888);
+    if (!img) return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s.bmp", dir, name);
+    write_bmp(path, img);
+    lv_draw_buf_destroy(img);
+    printf("%s\n", path);
 }
 
 static int motion(const char *dir, theme_t *themes, const ui_fonts_t *fonts, int theme)
@@ -7637,17 +8183,29 @@ static int motion(const char *dir, theme_t *themes, const ui_fonts_t *fonts, int
     advance(300);
     for (int i = 0; i < 9; i++) {
         snprintf(n, sizeof n, "m%d-i%d", theme, i);
-        lv_obj_update_layout(lv_layer_top());
-        lv_draw_buf_t *img = lv_snapshot_take(lv_layer_top(), LV_COLOR_FORMAT_RGB888);
-        if (img) {
-            char path[1024];
-            snprintf(path, sizeof path, "%s/%s.bmp", dir, n);
-            write_bmp(path, img);
-            lv_draw_buf_destroy(img);
-            printf("%s\n", path);
-        }
+        top_frame(dir, n);
         if (i == 0) ui_key(UI_KEY_DOWN);
         advance(40);
+    }
+    /* 9. What's new, more points than fit (FATHOM_SIM_WHATSNEW: a release's whatsnew.txt,
+     * its version then its points): at rest, then every 20 ms through three turns of the
+     * wheel 150 ms apart, a line of text each, and past them */
+    ui_key(UI_KEY_BACK);
+    advance(300);
+    char wv[32] = "", wt[1024] = "";
+    FILE *wf = getenv("FATHOM_SIM_WHATSNEW") ? fopen(getenv("FATHOM_SIM_WHATSNEW"), "r") : NULL;
+    if (wf) {
+        if (fgets(wv, sizeof wv, wf)) wv[strcspn(wv, "\r\n")] = '\0';
+        wt[fread(wt, 1, sizeof wt - 1, wf)] = '\0';
+        fclose(wf);
+    }
+    ui_set_whats_new(wt[0] ? wv : SIM_WHATS_NEW_VERSION, wt[0] ? wt : SIM_WHATS_NEW, 1);
+    advance(300);
+    for (int i = 0; i < 28; i++) {
+        snprintf(n, sizeof n, "m%d-j%02d", theme, i);
+        top_frame(dir, n);
+        if (i == 0 || i == 8 || i == 16) ui_key(UI_KEY_DOWN);
+        advance(20);
     }
     return 0;
 }
@@ -8014,6 +8572,9 @@ static void setup_player(const char *music, int silent)
 {
     mkdir("build/sim-data", 0755);
     settings_load(silent ? "" : "build/sim-data/settings.ini");   /* screenshots: defaults, never saved */
+    /* FATHOM_SIM_HOME_ITEMS: Home's items for the pictures, as home.items has them ("nowplaying,queue,shuffle,..."):
+     * an item hidden by default, shown (pictures only: nothing is saved) */
+    if (silent && getenv("FATHOM_SIM_HOME_ITEMS")) settings_set("home.items", getenv("FATHOM_SIM_HOME_ITEMS"));
     sim_language_set(settings_get("display.language", ""));
     /* FATHOM_SIM_DB: another library file (a copy with other names, to look at
      * other scripts); FATHOM_SIM_PACKS: where character packs are (build/packs) */
@@ -8034,6 +8595,10 @@ static void setup_player(const char *music, int silent)
     else if (silent || out_sdl_create(&out)) out_null_create(&out, &stats);
     g_eng = engine_new(&out);
     g_player = g_eng ? player_new(g_lib, g_eng) : NULL;
+    if (g_player) {                    /* the songs' waveforms, kept with the simulator's library */
+        player_set_waves(g_player, "build/sim-data/waves.bin");
+        if (silent) waver_set_wait(player_waver(g_player), 0);   /* (headless: at once, the pictures wait for them) */
+    }
     if (silent) cue_sample();
 }
 

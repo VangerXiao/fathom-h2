@@ -106,6 +106,8 @@ void eqe_open(const char *name)
     if (S.hooks.eq_preview) S.hooks.eq_preview(&S.eqe);
 }
 
+void eq_names_load(void) { S.eq_n = S.hooks.eq_list ? S.hooks.eq_list(S.eq_names, 64) : 0; }
+
 /* Another EQ has this name (as the card's file names: whatever the case); `self`: the one being renamed */
 int eq_taken(const char *name, const char *self)
 {
@@ -120,12 +122,7 @@ void eqe_new(void)
     if (stack_full()) return;
     char name[64] = "My EQ";
     for (int k = 2; k < 100 && eq_taken(name, NULL); k++) snprintf(name, sizeof name, "My EQ %d", k);
-    snprintf(S.entry, sizeof S.entry, "%s", name);
-    S.rename_theme = 0;
-    S.rename_eq = 1;
-    S.entry_back = 0;
-    S.entry_ch = 0;
-    push_ui(L_RENAME, "New EQ", 0);
+    rename_open("New EQ", name, 0, 1);
 }
 
 /* ...named: five flat bands to shape, chosen for this output, the editor on it */
@@ -136,7 +133,7 @@ void eqe_make(const char *name)
         {EQ_PEAK, 4000, 0, 1}, {EQ_HIGH_SHELF, 10000, 0, 0.7}}};
     if (!S.hooks.eq_put || S.hooks.eq_put(name, &p)) { ui_toast("Couldn't save the EQ", 2500); return; }
     if (S.hooks.eq_set) S.hooks.eq_set(name);
-    S.eq_n = S.hooks.eq_list ? S.hooks.eq_list(S.eq_names, 64) : 0;
+    eq_names_load();
     level_t *l = &S.stack[S.depth - 1];             /* the EQ list under the editor: on the new one */
     for (int i = 0; l->kind == L_EQ && i < S.eq_n; i++)
         if (!strcmp(S.eq_names[i], name)) l->sel = i + 1;

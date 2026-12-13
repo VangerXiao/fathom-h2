@@ -2,6 +2,7 @@
 /* Additional terms under GPLv3 section 7: see LICENSE. */
 #include "radiometa.h"
 #include "shell.h"
+#include "core/clock.h"
 #include "core/thread.h"
 
 #include <pthread.h>
@@ -52,13 +53,6 @@ static int interrupted(void *opaque)
 {
     const job_t *j = opaque;
     return *j->now != j->mine;
-}
-
-static time_t mono_s(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec;
 }
 
 /* GET url into a fresh buffer (NUL-terminated); NULL on failure. */
@@ -160,7 +154,7 @@ static void do_info(void)
 
     pthread_mutex_lock(&mu);
     if (job.mine != info_gen) return;   /* the station changed meanwhile: fetch again at once */
-    info_next = mono_s() + again;
+    info_next = (time_t)clock_s() + again;
     if (ok == 0 && (strcmp(artist, got_artist) || strcmp(title, got_title) || strcmp(visual, got_visual))) {
         snprintf(got_artist, sizeof got_artist, "%s", artist);
         snprintf(got_title, sizeof got_title, "%s", title);
@@ -180,9 +174,9 @@ static void *run(void *arg)
     pthread_mutex_lock(&mu);
     for (;;) {
         if (art_done != art_gen) { do_art(); continue; }        /* a new cover first: it's quick */
-        if (want_info[0] && mono_s() >= info_next) { do_info(); continue; }
+        if (want_info[0] && (time_t)clock_s() >= info_next) { do_info(); continue; }
         if (want_info[0]) {
-            mono_cond_wait_ms(&cv, &mu, (int)(info_next - mono_s() + 1) * 1000);
+            mono_cond_wait_ms(&cv, &mu, (int)(info_next - (time_t)clock_s() + 1) * 1000);
         } else {
             pthread_cond_wait(&cv, &mu);
         }

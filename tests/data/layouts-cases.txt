@@ -1056,6 +1056,24 @@ y = 8
 w = 30
 h = 10
 source = battery
+=== whole-screen-the-word-battery-after-a-brace | warn | [screen] header = hide: nothing on Now Playing shows the battery
+[layout]
+format = 1
+[screen]
+header = hide
+[text word]
+x = 8
+y = 4
+text = {{battery}
+=== whole-screen-a-brace-then-the-battery | ok
+[layout]
+format = 1
+[screen]
+header = hide
+[text word]
+x = 8
+y = 4
+text = {{{battery}
 === whole-screen-header-shown | ok
 [layout]
 format = 1
@@ -4431,3 +4449,135 @@ bg_to = select_bg
 format = 1
 [list]
 tile_name = no
+=== a-wave-of-the-song | ok
+[layout]
+format = 1
+[progress w]
+x = 12
+y = 150
+w = 296
+h = 20
+style = wave
+gap = 2
+color = signal
+bg = text
+color.paused = text_muted
+when = active, !radio, wave
+[progress plain]
+x = 12
+y = 150
+w = 296
+h = 4
+when = active, !radio, !wave
+=== a-wave-with-its-bars-said | ok
+[layout]
+format = 1
+[progress w]
+x = 0
+y = 150
+w = 320
+h = 30
+style = wave
+bars = 160
+gap = 1
+=== a-wave-in-the-footer @footer | ok
+[layout]
+format = 1
+[screen]
+height = 24
+[progress w]
+x = 10
+y = 4
+w = 300
+h = 16
+style = wave
+when = wave
+=== a-wave-too-narrow-for-its-bars | refused | [progress w]: 100 bars 2 px apart need 298 px across; it is 200
+[layout]
+format = 1
+[progress w]
+x = 10
+y = 150
+w = 200
+h = 20
+style = wave
+bars = 100
+=== a-wave-with-no-room-for-eight-bars | refused | [progress w]: a wave needs room for 8 bars; in 20 px there are 5
+[layout]
+format = 1
+[progress w]
+x = 10
+y = 150
+w = 20
+h = 20
+style = wave
+=== a-wave-of-too-many-bars | refused | [progress w] bars = 161: a whole number from 8 to 160
+[layout]
+format = 1
+[progress w]
+x = 0
+y = 150
+w = 320
+h = 20
+style = wave
+bars = 161
+=== a-wave-of-the-battery | refused | [progress w]: a wave is the song's, and shows where it has got to (source = position)
+[layout]
+format = 1
+[progress w]
+x = 10
+y = 150
+w = 200
+h = 20
+style = wave
+source = battery
+=== a-wave-that-fills-upwards | refused | [progress w]: a wave runs with the song, towards the right (direction = right)
+[layout]
+format = 1
+[progress w]
+x = 10
+y = 20
+w = 200
+h = 100
+style = wave
+direction = up
+=== a-wave-of-pictures | refused | [progress w]: a bar of pictures (image, bg_image) is cut where it has got to: style = wave has none
+[layout]
+format = 1
+[progress w]
+x = 10
+y = 150
+w = 200
+h = 20
+style = wave
+image = done.png
+bg_image = rest.png
+=== a-wave-with-a-gradient | refused | [progress w]: a wave is in its two colours: color_to, bg_to and gradient are a plain bar's
+[layout]
+format = 1
+[progress w]
+x = 10
+y = 150
+w = 200
+h = 20
+style = wave
+color_to = text
+=== a-wave-with-a-knob | refused | [progress w]: a wave has no knob: its bars change colour where the song has got to
+[layout]
+format = 1
+[progress w]
+x = 10
+y = 150
+w = 200
+h = 20
+style = wave
+knob = bubble.png
+=== bars-on-a-plain-bar | refused | [progress w]: bars is for a wave (style = wave): segments are a plain bar's
+[layout]
+format = 1
+[progress w]
+x = 10
+y = 150
+w = 200
+h = 6
+bars = 40

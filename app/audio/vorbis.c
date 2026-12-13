@@ -2,6 +2,7 @@
 /* Additional terms under GPLv3 section 7: see LICENSE. */
 /* Ogg Vorbis through Tremor or libvorbisfile: see vorbis.h. */
 #include "audio/vorbis.h"
+#include "core/mem.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,14 +80,7 @@ void vorbis_test_mem_kb(long kb) { g_test_mem_kb = kb; }
 int vorbis_too_big_now(const char *path)
 {
     long kb = g_test_mem_kb;
-    if (kb < 0) {
-        kb = 0;
-        FILE *f = fopen("/proc/meminfo", "re");
-        char line[128];
-        while (f && fgets(line, sizeof line, f))
-            if (sscanf(line, "MemAvailable: %ld", &kb) == 1) break;
-        if (f) fclose(f);
-    }
+    if (kb < 0) kb = mem_available_kb();
     if (kb <= 0) return 0;                      /* (not known: as before) */
     /* counted only as far as the rule needs: past what this memory allows */
     int64_t room = ((int64_t)kb * 1024 - COMMENT_RESERVE) / COMMENT_TIMES;

@@ -5,6 +5,7 @@
  * info) and the podcasts' OPML file (main_int.h). Out of main.c, where it
  * stood. */
 #include "main_int.h"
+#include "core/path.h"
 
 /* Home > Radio: the stations in fathom/radio.txt, or until there is one, the
  * example that comes with Fathom (fathom/assets/radio.txt, replaced by updates;
@@ -57,8 +58,7 @@ int hook_podcast_opml(char *path, size_t cap)
         struct dirent *e;
         char best[256] = "";
         while (dir && (e = readdir(dir))) {
-            size_t n = strlen(e->d_name);
-            if (e->d_name[0] == '.' || n < 6 || strcasecmp(e->d_name + n - 5, ".opml")) continue;
+            if (e->d_name[0] == '.' || !path_ends_ci(e->d_name, ".opml")) continue;
             if (!best[0] || strcmp(e->d_name, best) < 0) snprintf(best, sizeof best, "%s", e->d_name);
         }
         if (dir) closedir(dir);

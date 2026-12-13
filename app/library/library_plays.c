@@ -7,6 +7,7 @@
 #define _DARWIN_C_SOURCE
 #define _GNU_SOURCE
 #include "library/library_int.h"
+#include "core/thread.h"
 #include "net/netclock.h"   /* (NETCLOCK_FLOOR: only the constant) */
 
 #include <pthread.h>
@@ -184,12 +185,7 @@ void library_played_later(library_t *lib, int64_t track_id, int skipped_early, i
     int later = lib->db_path[0] && lib->db_path[0] != ':' && !lib->plays_conn;
     pthread_mutex_lock(&PW.mu);
     if (later && !PW.started) {
-        pthread_t th;
-        pthread_attr_t at;
-        pthread_attr_init(&at);
-        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-        PW.started = pthread_create(&th, &at, plays_thread, NULL) == 0;
-        pthread_attr_destroy(&at);
+        PW.started = thread_detached(plays_thread, NULL, 0) == 0;
     }
     later = later && PW.started && PW.n < (int)(sizeof PW.q / sizeof PW.q[0]);
     if (later) {

@@ -86,7 +86,7 @@ void battery_row(list_kind_t k, int i, char *main, size_t mn, char *meta, size_t
     if (k == L_BATTERY) {
         if (i == 0) {
             snprintf(main, mn, "%s", S.bat_days == 7 ? "Last 7 days" : "Last 24 hours");
-            snprintf(meta, tn, "%s", S.bat_days == 7 ? "<Play>: 24 hours" : "<Play>: 7 days");
+            snprintf(meta, tn, "%s", tr_keys(S.bat_days == 7 ? "<Play>: 24 hours" : "<Play>: 7 days"));
         } else if (i == 1) {
             snprintf(main, mn, "Used since full charge");
             fmt_dur(d, sizeof d, S.bat.since.on_s);
@@ -345,7 +345,7 @@ static int same_profile(const eq_profile_t *a, const eq_profile_t *b)
 /* The curve for the profile being edited (worked out again only when it
  * changed), and the warning when, with the preamp, it goes above 0 dB: the
  * loudest moments can clip there. */
-void eqg_update(void)
+static void eqg_update(void)
 {
     if (S.eqg_have && same_profile(&S.eqg_for, &S.eqe)) return;
     double f[EQG_PTS];

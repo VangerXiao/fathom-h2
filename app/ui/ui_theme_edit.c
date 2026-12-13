@@ -532,12 +532,7 @@ void the_ok(level_t *l)
     switch (l->sel) {
     case TE_NAME:
         if (stack_full()) return;
-        S.rename_theme = 1;
-        S.rename_eq = 0;
-        snprintf(S.entry, sizeof S.entry, "%s", t->name);
-        S.entry_back = 0;
-        S.entry_ch = 0;
-        push_ui(L_RENAME, "Theme name", 0);
+        rename_open("Theme name", t->name, 1, 0);
         return;
     case TE_BASE: {                               /* every colour made again for it */
         int h, s, lg;
@@ -621,8 +616,7 @@ void themes_preview_render(const level_t *l)
     if (!d) { tlp_hide(); return; }
     if (!TLP.box) {
         TLP.box = box(S.list, 0, 0, 1, 1);         /* (made after the rows: over them) */
-        TLP.img = lv_image_create(TLP.box);
-        lv_obj_remove_flag(TLP.img, LV_OBJ_FLAG_CLICKABLE);
+        TLP.img = picture(TLP.box);
         lv_obj_set_pos(TLP.img, TLP_PAD + 1, TLP_PAD + 1);
         TLP.gen = -1;
     }

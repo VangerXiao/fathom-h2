@@ -65,8 +65,10 @@ The example below is a complete theme: save it as `fathom/themes/My Theme.theme`
 `name` of its own, and make it yours. Fathom's own themes show how far a theme can go: `Side B` (an old
 cassette player in black plastic, with pictures), `Hifi system` (a 1990s hi-fi receiver: a
 spectrum meter, a volume knob that turns, buttons with LEDs), `Nocturne` (words alone, a thin
-bar its one shape) and `Shell` (a terminal: a prompt, status lines under the lists, bars in
-`#`). Make something new rather than a version of one of them.
+bar its one shape), `Shell` (a terminal: a prompt, status lines under the lists, bars in
+`#`) and `Undertow` (the cover across the whole screen, dimmed under the words, and the
+song's bar drawn as its waveform). Make something new rather than a version of one of
+them.
 
 ## The file
 
@@ -88,7 +90,7 @@ text        = #EAF2FA        ; required: main text
 text_muted  = #A9BBCD        ; required: secondary text (artist, times)
 select_bg   = #F2C46D        ; required: the selection pill or bar
 select_fg   = #1A1300        ; required: text on the selection
-signal      = #7FD8BE        ; required: playing indicator, progress, "Bit-perfect"
+signal      = #7FD8BE        ; required: playing indicator, progress, "Bit-perfect", a key's name in a hint
 info        = #A9BBCD        ; optional: format chip, output name (default: signal)
 mode        = #7FD8BE        ; optional: the top bar's play/pause/stop icon (default: signal); the other status icons use text
 battery     = #A9BBCD        ; optional (default: text_muted)
@@ -152,7 +154,25 @@ pad = 14                     ; px at its sides, 0 to 24 (above and below, 4/7 of
 font = 18                    ; optional: its words' size in px, 8 to 40 (Fathom's own sizes)
 face = main                  ; extra: in [font] extra (needs font in px): an LCD, a typewriter
 place = bottom               ; bottom | middle | top
+
+[covers]                     ; optional: every cover in two colours, in dots
+style = dither               ; plain (as they are) | dither
+tones = 4                    ; 2 to 6: fewer, sparser dots; all (the default): a smooth picture
+dot = 1                      ; a dot's side in px, 1 to 4 (1)
+light = text                 ; a picture's bright parts: a colour of [color] by name, or #RRGGBB
+dark = bg                    ; ...and its dark ones (unless said: the lighter and the darker of text and bg)
 ```
+
+**Covers in two colours** (`[covers] style = dither`): every cover, show's picture and station's logo
+is drawn in two colours, as a pattern of dots: in lists, the album grid, Now Playing, Home's pane and
+the cover flow. Fathom makes it as it draws the cover, from the cover it already keeps: nothing more
+is stored, and another theme shows the covers as they are. `tones` chooses how much of the picture is
+left: `all` keeps every shade as a finer or coarser pattern; `2` to `6` cut it down to that many
+tones, each a plain colour or a sparse, even grid of dots (3: dark, one dot in eight, light; 4 adds
+one in four; 5 a half; 6 one in sixteen). Each cover is spread from its own darkest to its own
+lightest first, so a dark cover keeps its shapes. The two colours must be apart (3:1, warned of). A
+blurred `backdrop` and the lyrics' picture behind the words are left out with such a theme (their
+ground alone), and Find cover shows a picture it found as it is.
 
 Any icon you leave out is drawn with the built-in symbol: the play state in your `mode` colour,
 the others in `text`. Your icons are
@@ -447,7 +467,7 @@ spin = 10
 ### `progress`: a bar
 
 `w`, `h`; `source` (`position`, the default, `battery`, `volume`, or on Now Playing the music's `level`, `level_left`, `level_right`: see below; in the header, `battery` or `volume`); `style` (`theme`: as the theme's
-`progress`; `bar`; `segments`); `segments` (2 to 64) and `gap` (px between them, 0 to 8, default 2: segments are drawn 1 px larger on each
+`progress`; `bar`; `segments`; `text` and `wave`: below); `segments` (2 to 64) and `gap` (px between them, 0 to 8, default 2: segments are drawn 1 px larger on each
 side across the bar than its box, so `h = 6` gives segments 8 px tall, and an upright `w = 10` gives them 12 px wide); `color` (the part done), `bg`
 (the rest); `radius`; `marker` (`yes`: the seek marker, a line across the bar, shows while the wheel
 moves it; `square`: a square as thick as the bar instead, staying inside it; `no`) and
@@ -494,6 +514,37 @@ chars = #.
 font = 20
 color = signal
 bg = text_muted
+```
+
+`style = wave` draws the bar as the song's waveform: thin bars side by side, each as tall as the
+song is loud at that place, those it has passed in `color` and the rest in `bg`, the one it is in
+cut where it has got to. `bars` is how many (8 to 160; left out, as many 2 px bars as `w` holds
+with `gap` px between them: 74 in 296 px with `gap = 2`), `gap` the px between them (0 to 8,
+default 2); `h` is the tallest bar, and 16 to 32 px reads well. `marker` and `marker_color` are as
+any bar's; `radius` rounds the bars once they are 4 px wide or more. A wave is the song's
+position running right, in two colours: `source` other than `position`, another `direction`,
+pictures (`image`, `bg_image`, `knob`), `color_to`, `bg_to` and `gradient` are refused, with the
+line said.
+
+A song's waveform is measured the first time it plays and then kept, so it is there at once every
+time after. Measuring is done behind the music: about five seconds for a four-minute song from
+a CD, and the song that comes next is measured while this one plays, so with an album or a
+queue playing through only the first song has to wait. Until it is known the bar is a line of
+dots, and the state `wave` is off: use it to show something else meanwhile, or nothing. The radio
+and a streamed episode have none (a downloaded episode has). A theme with no wave in it
+measures nothing.
+
+```ini
+[progress song]
+x = 12
+y = 194
+w = 296
+h = 20
+style = wave
+gap = 2
+color = signal
+bg = text_muted
+when = active, !radio
 ```
 
 ### `meter`: the music, as bars
@@ -708,7 +759,7 @@ blurred cover. A gradient costs nothing to keep and a little to draw.
 | `{codec}` | Now Playing | The kind of file alone: FLAC, MP3, DSD64. |
 | `{bits}` | Now Playing | Bits per sample: 16, 24. Empty when the format has none (MP3). |
 | `{rate}` | Now Playing | The sample rate in kHz: 44.1, 96. |
-| `{output}` | Now Playing | Where the sound goes (Headphones, Line out, the Bluetooth headphones' name), with "Bit-perfect" after it in Pure mode. |
+| `{output}` | Now Playing | Where the sound goes (Headphones, Line out, the Bluetooth headphones' name), with "Bit-perfect" after it while nothing changes the samples. |
 | `{next}` | Now Playing | "Next:" and the song after this one, or "Stops after this track". Empty when nothing follows. |
 | `{next_title}` | Now Playing | The song after this one, without "Next:". |
 | `{queue}` | Now Playing | The place in the queue, as 3/12. Empty when one song alone plays. |
@@ -799,7 +850,8 @@ The mock-up shows a made-up line in the first three Now Playing pictures.
 | `repeat` | every screen | Repeat all is on. |
 | `repeat_one` | every screen | Repeat one is on. |
 | `stop_after` | Now Playing | Playback stops after this track. |
-| `bitperfect` | Now Playing | Pure mode, and nothing changes the samples. |
+| `bitperfect` | Now Playing | Nothing changes the samples on their way to the DAC (Pure mode, or the EQ, crossfeed, stereo width, balance and levelling all off). |
+| `wave` | Now Playing | The song's waveform is known: a progress bar with style = wave draws it. Not yet for a song being played for the first time (it is measured in its first seconds), and never for the radio or an episode that is streamed. |
 | `next` | Now Playing | There is a song after this one. |
 | `queue` | Now Playing | The queue has more than one song. |
 | `eq` | every screen | An equalizer is changing the sound. |
@@ -1483,6 +1535,7 @@ still the header's nine.
 | `folders` | Home's Folders. |
 | `podcasts` | Home's Podcasts; a show in Podcasts without a picture of its own. |
 | `shuffle_albums` | Home's Shuffle all albums. |
+| `queue` | Home's Queue. |
 | `update` | Home's Update available! and Get language packs, while one is offered. |
 | `smart_playlist` | A smart playlist in Playlists (Most played, Recently played ...). |
 | `moving` | Settings > Interface > Home screen items: the item being moved. |
@@ -1611,6 +1664,6 @@ the card). Without them it is drawn in your computer's font, made as wide as the
 
 To see the theme, build Fathom's simulator, put the theme in `build/sim-data/themes/` and run
 `build/sim/fathom-sim`, then Settings → Interface → Theme, or `T` to cycle themes.
-`fathom-sim --theme-shots DIR` writes pictures of each of your themes, and of Fathom's folder themes (Hifi system, Nocturne, Shell, Side B):
+`fathom-sim --theme-shots DIR` writes pictures of each of your themes, and of Fathom's folder themes (Hifi system, Nocturne, Shell, Side B, Undertow):
 Home, several lists, and Now Playing paused, playing, seeking, on the radio and with a podcast
 (`--themes FOLDER` looks for the themes in another folder, and draws those alone).

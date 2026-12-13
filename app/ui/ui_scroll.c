@@ -248,7 +248,7 @@ void marquee_set(int on)
     lay_marquee(&S.foot_view, on && S.foot_on && !S.now_playing_view);   /* (the footer's, under a list) */
     /* (no row under a cover flow: they are another list's, covered: one scrolled on there unseen) */
     const level_t *top = &S.stack[S.depth - 1];
-    int slot = on && !S.now_playing_view && !flow_on(top) && !g_tiles.on && !grid_shown() && list_count(top) > 0 ? slot_under_pill() : -1;
+    int slot = on && !S.now_playing_view && !flow_on(top) && !g_tiles.f.on && !grid_shown() && list_count(top) > 0 ? slot_under_pill() : -1;
     tiles_marquee(on && !S.now_playing_view);   /* (Home's tiles: the selected one's name) */
     grid_marquee(on && !S.now_playing_view);    /* (the albums' grid: the selected album's) */
     if (slot >= 0 && slot < SLOTS && !S.line_on[slot]) lv_label_set_long_mode(S.row_lbl[slot], LV_LABEL_LONG_SCROLL);

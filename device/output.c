@@ -136,14 +136,42 @@ void volume_step(int dir)
     file_put_small(g_vol_path, rec, 0);                 /* (in place: no entry for a cut to leave dangling) */
 }
 
+/* Playback goes to the Bluetooth headphones behind pcm (name: theirs, for
+ * the header), and the H2's own output goes quiet */
+static void play_to_bt(char *pcm, const char *name)
+{
+    engine_switch_output(g_eng, out_router_bt, pcm);
+    snprintf(g_bt_routed, sizeof g_bt_routed, "%s", pcm);
+    route_apply(0);
+    ui_set_output(name);
+}
+
 void jacks_changed(int hp, int lo)
 {
     int hp_changed = hp != g_jack_hp;
+    int change = g_eng ? jack_output_change(g_jack_hp, hp, out_router_on_bt(), g_bt_routed[0] != '\0',
+                                            g_usb_card >= 0 || g_relay != NULL) : JACK_STAYS;
     if (g_jack_hp && !hp && g_usb_card < 0 && !out_router_on_bt() && g_player &&
         settings_get_int("playback.pause_on_unplug", UI_PAUSE_ON_UNPLUG_DEFAULT))
         player_pause(g_player, 1);   /* headphones out: pause */
     g_jack_hp = hp;
     g_jack_lo = lo;
+    if (change == JACK_TAKES_OVER) {
+        /* wired headphones plugged in while Bluetooth ones play: the sound goes
+         * to the wired ones and playback goes on (route_apply sets their level
+         * once the engine is on the H2's DAC, muted until then). The Bluetooth
+         * ones stay connected. */
+        engine_switch_output(g_eng, out_router_alsa, (void *)HW_PCM);
+        fprintf(stderr, "output: wired headphones plugged in: playing to them, not to Bluetooth\n");
+    } else if (change == JACK_GIVES_BACK) {
+        char pcm[200], name[64];
+        if (bt_pcm(pcm, sizeof pcm, name, sizeof name)) {   /* (still there: gone is bt_poll's to see) */
+            play_to_bt(pcm, name);
+            ui_toast(name, 2000);
+            fprintf(stderr, "output: wired headphones unplugged: back to %s\n", name);
+            return;
+        }
+    }
     route_apply(hp_changed);    /* line-out detect flips with the amp; only announce plugging */
 }
 
@@ -310,10 +338,7 @@ void output_home(void)
 {
     char pcm[200], name[64];
     if (bt_pcm(pcm, sizeof pcm, name, sizeof name)) {
-        engine_switch_output(g_eng, out_router_bt, pcm);
-        snprintf(g_bt_routed, sizeof g_bt_routed, "%s", pcm);
-        route_apply(0);
-        ui_set_output(name);
+        play_to_bt(pcm, name);
     } else {
         engine_switch_output(g_eng, out_router_alsa, (void *)HW_PCM);
         route_apply(0);
@@ -394,36 +419,8 @@ static void eq_output(char *key, size_t kc, char *label, size_t lc)
     }
 }
 
-/* The profiles in DATA/eq: their names, sorted. */
-static int eq_names(char names[][64], int max)
-{
-    char dir[600];
-    snprintf(dir, sizeof dir, "%s/eq", g_data_dir);
-    DIR *d = opendir(dir);
-    if (!d) return 0;
-    int n = 0;
-    struct dirent *e;
-    while ((e = readdir(d)) && n < max) {
-        size_t len = strlen(e->d_name);
-        if (e->d_name[0] == '.' || len < 5 || strcasecmp(e->d_name + len - 4, ".txt")) continue;
-        size_t keep = len - 4;
-        static const char sfx[] = " ParametricEQ";               /* AutoEQ's file names */
-        if (keep > sizeof sfx - 1 && !strncasecmp(e->d_name + keep - (sizeof sfx - 1), sfx, sizeof sfx - 1))
-            keep -= sizeof sfx - 1;
-        snprintf(names[n], 64, "%.*s", (int)(keep > 63 ? 63 : keep), e->d_name);
-        n++;
-    }
-    closedir(d);
-    qsort(names, (size_t)n, 64, (int (*)(const void *, const void *))strcasecmp);
-    return n;
-}
-
-/* A profile's file: AutoEQ's "NAME ParametricEQ.txt" if there is one, else "NAME.txt". */
-static void eq_path(const char *name, char *out, size_t cap)
-{
-    snprintf(out, cap, "%s/eq/%s ParametricEQ.txt", g_data_dir, name);
-    if (access(out, R_OK)) snprintf(out, cap, "%s/eq/%s.txt", g_data_dir, name);
-}
+/* (The profiles in DATA/eq, their names and files: audio/eq.h's eq_store_names,
+ * eq_store_path and eq_save.) */
 
 /* Sets the engine's EQ for the output playing now, from its saved choice. */
 static void balance_apply(void);
@@ -442,7 +439,7 @@ void eq_apply(void)
     const char *name = settings_get(key, "");
     eq_profile_t p;
     char path[700], err[128] = "";
-    eq_path(name, path, sizeof path);
+    eq_store_path(g_data_dir, name, path, sizeof path);
     int on = name[0] && eq_load(path, &p, err, sizeof err) == 0;
     if (name[0] && !on) {
         char t[200];
@@ -637,9 +634,11 @@ static void dop_apply(void)
 
 /* ---- Pure mode and the signal path ----
  * Pure mode ("pure.<output>", per output like the EQ) bypasses the EQ, the
- * balance and the levelling, keeping their choices for when it's off. With it
- * on, Now Playing says "Bit-perfect" while nothing changes the samples between
- * the file and the DAC. Settings > Sound > Output shows each stage. */
+ * balance and the levelling, keeping their choices for when it's off. Now
+ * Playing says "Bit-perfect" while nothing changes the samples between the
+ * file and the DAC, with Pure mode on or with each of those off by hand (the
+ * owner, 2026-12-10: it's also how to see that nothing is on; it was shown
+ * in Pure mode only). Settings > Sound > Output shows each stage. */
 static int pure_on(void)
 {
     return out_setting_int("pure", 0) != 0;
@@ -667,16 +666,15 @@ static int path_bitperfect(const eng_status_t *st)
            wire_bits(st) >= st->fmt.bits;
 }
 
-/* (every 250 ms with Pure mode on, eq_poll: while the engine's thread holds
- * its status, starting a track in another format, the verdict last made is
- * shown again rather than the UI waiting for it, as the player's tick does) */
+/* (every 300 ms, eq_poll: while the engine's thread holds its status, starting
+ * a track in another format, the verdict last made is shown again rather than
+ * the UI waiting for it, as the player's tick does) */
 static void pure_report(void)
 {
     static int bp;
-    int pure = pure_on();
     eng_status_t st;
-    if (pure && g_eng && engine_status_try(g_eng, &st) == 0) bp = path_bitperfect(&st);
-    ui_set_pure(pure, pure && g_eng && bp);
+    if (g_eng && engine_status_try(g_eng, &st) == 0) bp = path_bitperfect(&st);
+    ui_set_pure(pure_on(), g_eng && bp);
 }
 
 void hook_pure_toggle(void)
@@ -820,7 +818,7 @@ void eq_poll(lv_timer_t *t)
 }
 
 /* UI: the profiles, and a choice for the output playing now ("" = off). */
-int hook_eq_list(char names[][64], int max) { return eq_names(names, max); }
+int hook_eq_list(char names[][64], int max) { return eq_store_names(g_data_dir, names, max); }
 void hook_eq_set(const char *name)
 {
     char key[64], label[64];
@@ -834,25 +832,17 @@ void hook_eq_set(const char *name)
 int hook_eq_get(const char *name, eq_profile_t *p)
 {
     char path[700], err[128];
-    eq_path(name, path, sizeof path);
+    eq_store_path(g_data_dir, name, path, sizeof path);
     return eq_load(path, p, err, sizeof err);
 }
 
 int hook_eq_put(const char *name, const eq_profile_t *p)
 {
-    static const char *const type[] = {"PK", "LSC", "HSC"};
-    char dir[600], path[700], tmp[720];
+    char dir[600], path[700];
     snprintf(dir, sizeof dir, "%s/eq", g_data_dir);
     mkdir(dir, 0755);
-    eq_path(name, path, sizeof path);
-    snprintf(tmp, sizeof tmp, "%s.new", path);
-    FILE *f = fopen(tmp, "we");
-    if (!f) return -1;
-    fprintf(f, "Preamp: %.1f dB\n", p->preamp_db);
-    for (int i = 0; i < p->n; i++)
-        fprintf(f, "Filter %d: ON %s Fc %.0f Hz Gain %.1f dB Q %.2f\n", i + 1, type[p->band[i].type],
-                p->band[i].fc, p->band[i].gain_db, p->band[i].q);
-    if (file_commit(f, 1, tmp, path)) return -1;
+    eq_store_path(g_data_dir, name, path, sizeof path);
+    if (eq_save(path, p)) return -1;
     char key[64], label[64];
     eq_output(key, sizeof key, label, sizeof label);
     if (!strcmp(settings_get(key, ""), name)) eq_apply();   /* this output's choice: from the saved file */
@@ -869,7 +859,7 @@ void hook_eq_preview(const eq_profile_t *p)
 int hook_eq_remove(const char *name)
 {
     char path[700], key[64], label[64];
-    eq_path(name, path, sizeof path);
+    eq_store_path(g_data_dir, name, path, sizeof path);
     if (unlink(path)) return -1;
     eq_output(key, sizeof key, label, sizeof label);
     if (!strcmp(settings_get(key, ""), name)) settings_set(key, "");
@@ -882,10 +872,10 @@ int hook_eq_remove(const char *name)
 int hook_eq_rename(const char *from, const char *to)
 {
     char path[700], dest[700], have[64][64];
-    int n = eq_names(have, 64);
+    int n = eq_store_names(g_data_dir, have, 64);
     for (int i = 0; i < n; i++)
         if (!strcasecmp(have[i], to) && strcasecmp(from, to)) return -1;   /* (another's name; a change of case is fine) */
-    eq_path(from, path, sizeof path);
+    eq_store_path(g_data_dir, from, path, sizeof path);
     snprintf(dest, sizeof dest, "%s/eq/%s.txt", g_data_dir, to);
     if (strcmp(path, dest) && rename(path, dest)) return -1;
     settings_replace("eq.", from, to);
@@ -895,7 +885,7 @@ int hook_eq_rename(const char *from, const char *to)
 
 /* The address of the headphones played to ("11:22:33:44:55:66"), from the
  * bluez-alsa PCM's path (.../dev_11_22_33_44_55_66/...): "" none. */
-void bt_routed_addr(char *out, size_t cap)
+static void bt_routed_addr(char *out, size_t cap)
 {
     out[0] = '\0';
     const char *d = strstr(g_bt_routed, "/dev_");
@@ -952,7 +942,9 @@ static void pods_poll(void)
     player_now_t n = {0};
     if (g_player) player_now(g_player, &n);
     uint32_t now = clock_ms32();
-    switch (pods_ear_step(&PD.ear, pods_in_ear(&p), n.playing, now, settings_get_int("bluetooth.ear_pause", 1))) {
+    /* (only while they have the sound: a bud taken out with wired headphones plugged in pauses nothing) */
+    switch (pods_ear_step(&PD.ear, pods_in_ear(&p), n.playing, now,
+                          on_bt_now() && settings_get_int("bluetooth.ear_pause", 1))) {
     case PODS_PAUSE: fprintf(stderr, "bluetooth: a bud out of an ear: paused\n"); ui_key(UI_KEY_PLAY); break;
     case PODS_PLAY: fprintf(stderr, "bluetooth: the buds back in: playing again\n"); ui_key(UI_KEY_PLAY); break;
     default: break;
@@ -1044,9 +1036,7 @@ void bt_poll(lv_timer_t *t)
         if (bt_last(last, sizeof last) && strcmp(last, settings_get("bluetooth.last", "")))
             settings_set("bluetooth.last", last);
         if (g_usb_card >= 0 || g_relay) return;        /* the USB DAC keeps the audio */
-        engine_switch_output(g_eng, out_router_bt, pcm);
-        route_apply(0);                                 /* the H2's own output goes quiet */
-        ui_set_output(name);
+        play_to_bt(pcm, name);
         ui_toast(name, 2000);
         snprintf(PD.name, sizeof PD.name, "%s", name);   /* (AirPods: their battery follows, in a moment) */
         PD.toast_until = clock_ms32() + 10000;

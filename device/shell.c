@@ -5,6 +5,7 @@
 #define _GNU_SOURCE   /* pipe2 */
 #include "shell.h"
 #include "core/clock.h"
+#include "core/thread.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -153,24 +154,12 @@ int sh_run_for(const char *cmd, char *out, size_t cap, int secs)
 
 int sh_run(const char *cmd, char *out, size_t cap) { return sh_run_for(cmd, out, cap, SH_RUN_SECS); }
 
-void mono_cond_init(pthread_cond_t *cv)
-{
-    pthread_condattr_t a;
-    pthread_condattr_init(&a);
-    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
-    pthread_cond_init(cv, &a);
-    pthread_condattr_destroy(&a);
-}
+/* (core/thread.h's, under the names the workers here call) */
+void mono_cond_init(pthread_cond_t *cv) { cond_init_mono(cv); }
 
 int mono_cond_wait_ms(pthread_cond_t *cv, pthread_mutex_t *mu, int ms)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    if (ms < 0) ms = 0;
-    ts.tv_sec += ms / 1000;
-    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
-    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-    return pthread_cond_timedwait(cv, mu, &ts);
+    return cond_wait_ms(cv, mu, ms < 0 ? 0 : ms);    /* (a time already past: no wait) */
 }
 
 int sh_pid_alive(const char *pidfile)
@@ -310,12 +299,10 @@ void sh_home_shown(void)
 void sh_wait_home(int max_ms)
 {
     pthread_once(&home_once, home_init);
-    struct timespec t0, t;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int64_t t0 = clock_ms();
     pthread_mutex_lock(&home_mu);
     while (!home_up) {
-        clock_gettime(CLOCK_MONOTONIC, &t);
-        int left = max_ms - (int)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
+        int left = max_ms - (int)(clock_ms() - t0);
         if (left <= 0) break;
         mono_cond_wait_ms(&home_cv, &home_mu, left);
     }

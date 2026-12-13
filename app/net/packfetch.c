@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Additional terms under GPLv3 section 7: see LICENSE. */
 #include "net/packfetch.h"
+#include "core/clock.h"
 #include "core/thread.h"
 
 #include <errno.h>
@@ -358,15 +359,11 @@ unsigned packs_seq(void) { return atomic_load(&J.seq); }
 unsigned packs_gen(void) { return atomic_load(&J.gen); }
 int packs_busy(void) { return atomic_load(&J.running); }
 
-void packs_stop_ask(void) { flag_set(&J.abort, 1); }
-
 int packs_stop_wait(int ms)
 {
-    struct timespec t0, t;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int64_t t0 = clock_ms();
     while (atomic_load(&J.running)) {
-        clock_gettime(CLOCK_MONOTONIC, &t);
-        if (ms >= 0 && (t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= ms) return 0;
+        if (ms >= 0 && clock_ms() - t0 >= ms) return 0;
         usleep(20000);
     }
     pthread_mutex_lock(&J.mu);

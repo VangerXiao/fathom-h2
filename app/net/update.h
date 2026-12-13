@@ -53,12 +53,27 @@ int update_is_newer(const char *latest, const char *running);
 #define UPDATE_AUTO_RETRY 3600
 int update_auto_due(int64_t now, int64_t last_ok, int64_t last_try);
 
+/* A release's notes start with a few points, each a line "- ...", before the
+ * first heading ("## Fresh install"): what's new in it. update_notes_summary
+ * takes them as the points screen reads them, a point per line, one under
+ * another ("  - ...") kept with two spaces before it: what make-release.sh
+ * writes to whatsnew.txt for the version installed, here for one not yet
+ * installed (Updates > What's new). Markdown's marks are left out (**bold**,
+ * `code`, a [link](address) keeps its words), as are bytes that aren't text;
+ * UPDATE_NOTES_POINTS points at most, each UPDATE_NOTES_POINT bytes at most,
+ * none cut inside a character. Notes without such points: "". */
+#define UPDATE_NOTES_MAX    1024
+#define UPDATE_NOTES_POINTS 8
+#define UPDATE_NOTES_POINT  200
+void update_notes_summary(const char *notes, char *out, size_t cap);
+
 typedef struct {
     char tag[32];           /* "v0.8.0" */
     char asset[128];        /* "fathom-h2-0.8.0.zip" */
     char url[512];          /* its browser_download_url (GitHub redirects it to its storage) */
     int64_t size;           /* bytes */
     char sha256[65];        /* GitHub's digest of it, "" if it didn't give one */
+    char notes[UPDATE_NOTES_MAX];   /* what's new in it: its notes' summary (update_notes_summary), "" none */
 } update_release_t;
 
 /* GitHub's answer for the latest release is read whole, up to this. 0.7.0's

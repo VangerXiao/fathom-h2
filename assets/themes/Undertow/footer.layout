@@ -1,0 +1,42 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Additional terms under GPLv3 section 7: see LICENSE.
+; Undertow's footer, under every list: a thin line for how far the song has
+; got, in Now Playing's blue, and under it the song's name and the time played.
+[layout]
+format = 1
+
+[screen]
+height = 24
+bg = bg
+
+[progress song]
+x = 14
+y = 1
+w = 292
+h = 2
+style = bar
+radius = 0
+color = signal
+bg = surface
+marker = no
+when = active, !radio
+
+[text title]
+x = 14
+y = 3
+w = 232
+h = 21
+valign = middle
+text = {title}
+font = meta
+color = text_muted
+
+[text time]
+right = 14
+y = 3
+h = 21
+valign = middle
+text = {position}
+font = meta
+color = text_muted
+when = active

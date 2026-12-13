@@ -385,6 +385,35 @@ static uint8_t *load_png(const char *path, int *w, int *h)
     return px;
 }
 
+/* A picture file read (max bytes at most) and unpacked to stb's RGBA, if it is no larger than max_w x
+ * max_h: its pixels (to stbi_image_free) and its size in *w, *h; or NULL */
+static unsigned char *png_rgba(const char *path, long max, int max_w, int max_h, int *w, int *h)
+{
+    size_t len;
+    int ch;
+    unsigned char *data = slurp(path, &len, max);
+    if (!data) return NULL;
+    STB_CAP_BEGIN(PICTURE_STB_CAP);
+    unsigned char *rgba = stbi_load_from_memory(data, (int)len, w, h, &ch, 4);
+    STB_CAP_END();
+    free(data);
+    if (!rgba || *w > max_w || *h > max_h) { stbi_image_free(rgba); return NULL; }
+    return rgba;
+}
+
+/* A picture's descriptor for LVGL, of ARGB8888 pixels (decode_png's: w x h, kept for as long as d is) */
+static void argb_dsc(lv_image_dsc_t *d, int w, int h, const uint8_t *px)
+{
+    memset(d, 0, sizeof *d);
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = LV_COLOR_FORMAT_ARGB8888;
+    d->header.w = (uint32_t)w;
+    d->header.h = (uint32_t)h;
+    d->header.stride = (uint32_t)w * 4;
+    d->data_size = (uint32_t)(w * h * 4);
+    d->data = px;
+}
+
 /* A theme's icon: its size from the PNG's header (0 = read; -1 = can't be), and
  * its pixels in *px (to free) only when that is an icon's size. A picture of any
  * other size is never decoded: 2048 x 2048 would be two 17 MB buffers, at every
@@ -425,13 +454,17 @@ static void pictures_release(void)
     g_pics_bytes = 0;
 }
 
+/* The pictures kept are those of the theme whose folder is dir (NULL: it has none): another's go */
+static void pictures_for(const char *dir)
+{
+    if (!strcmp(dir ? dir : "", g_pics_dir)) return;
+    pictures_release();
+    snprintf(g_pics_dir, sizeof g_pics_dir, "%s", dir ? dir : "");
+}
+
 void ui_theme_applied(const theme_t *t)
 {
-    const char *dir = t ? theme_folder(t) : NULL;
-    if (strcmp(dir ? dir : "", g_pics_dir)) {      /* (another theme's pictures, none of them asked for since) */
-        pictures_release();
-        snprintf(g_pics_dir, sizeof g_pics_dir, "%s", dir ? dir : "");
-    }
+    pictures_for(t ? theme_folder(t) : NULL);      /* (another theme's pictures, none of them asked for since) */
     char f[640];
     long max;
     uint64_t mine = t && !px_font_file(t, LFACE_MAIN, f, sizeof f, &max) ? name_hash(f) : 0;
@@ -460,9 +493,9 @@ static int picture_dsc(const theme_t *t, unsigned char *rgba, int w, int h, int 
     d->header.h = (uint32_t)h;
     /* (the theme's own colours left as they are: where a picture meets what Fathom draws in them, a
      * surface, the background, the two match: Fathom's own drawing isn't dithered) */
-    const uint32_t keep[] = {t->bg, t->surface, t->text, t->text_muted, t->select_bg, t->select_fg, t->signal, t->info,
-                             t->mode, t->battery, t->warning, t->danger, t->artist, t->album, t->chip_bg, t->chip_fg};
-    ui_dither_565(rgba, w, h, keep, (int)(sizeof keep / sizeof keep[0]));
+    uint32_t keep[16];
+    for (int i = 0; i < 16; i++) keep[i] = theme_color(t, i);
+    ui_dither_565(rgba, w, h, keep, 16);
     if (alpha) {
         /* with transparency: the panel's 2 bytes a pixel, then a plane of each pixel's alpha
          * (RGB565A8: 3 bytes a pixel, where ARGB8888 took 4, and blended onto the panel's
@@ -497,10 +530,7 @@ static int picture_dsc(const theme_t *t, unsigned char *rgba, int w, int h, int 
 const lv_image_dsc_t *ui_theme_picture(const theme_t *t, const char *file)
 {
     const char *dir = t ? theme_folder(t) : NULL;
-    if (strcmp(dir ? dir : "", g_pics_dir)) {      /* another theme's: the last one's go */
-        pictures_release();
-        snprintf(g_pics_dir, sizeof g_pics_dir, "%s", dir ? dir : "");
-    }
+    pictures_for(dir);                             /* another theme's: the last one's go */
     if (!dir || !file || !file[0] || strlen(file) >= sizeof g_pics[0].file) return NULL;
     if (theme_path_check(file) != THEME_PATH_OK) return NULL;   /* (inside its folder: a layout is refused for less) */
     int slot = -1;
@@ -512,19 +542,13 @@ const lv_image_dsc_t *ui_theme_picture(const theme_t *t, const char *file)
     snprintf(g_pics[slot].file, sizeof g_pics[slot].file, "%s", file);   /* (remembered, usable or not) */
     char path[640];
     snprintf(path, sizeof path, "%s/%s", dir, file);
-    int w, h, alpha, ch;
+    int w, h, alpha;
     /* its size from the file's start first: nothing larger than the screen is ever decoded */
     if (layout_png_info(path, &w, &h, &alpha) || w > LAYOUT_SCREEN_W || h > LAYOUT_SCREEN_H) return NULL;
-    long cost = (long)w * h * (alpha ? 3 : 2);
+    long cost = layout_picture_bytes(w, h, alpha);
     if (g_pics_bytes + cost > LAYOUT_PICTURE_BUDGET) return NULL;
-    size_t len;
-    unsigned char *data = slurp(path, &len, LAYOUT_PICTURE_FILE_MAX);
-    if (!data) return NULL;
-    STB_CAP_BEGIN(PICTURE_STB_CAP);
-    unsigned char *rgba = stbi_load_from_memory(data, (int)len, &w, &h, &ch, 4);
-    STB_CAP_END();
-    free(data);
-    if (!rgba || w > LAYOUT_SCREEN_W || h > LAYOUT_SCREEN_H) { stbi_image_free(rgba); return NULL; }
+    unsigned char *rgba = png_rgba(path, LAYOUT_PICTURE_FILE_MAX, LAYOUT_SCREEN_W, LAYOUT_SCREEN_H, &w, &h);
+    if (!rgba) return NULL;
     lv_image_dsc_t *d = &g_pics[slot].dsc;
     if (picture_dsc(t, rgba, w, h, alpha, d)) return NULL;
     g_pics_bytes += cost;
@@ -547,16 +571,10 @@ const lv_image_dsc_t *ui_theme_preview(const theme_t *t)
     if (!path[0]) return NULL;
     snprintf(g_preview.path, sizeof g_preview.path, "%s", path);   /* (remembered, shown or not: read once) */
     char msg[256];
-    int w, h, alpha, ch;
+    int w, h, alpha;
     if (theme_preview_file(path, t->preview, &w, &h, msg, sizeof msg) || layout_png_info(path, &w, &h, &alpha)) return NULL;
-    size_t len;
-    unsigned char *data = slurp(path, &len, THEME_PREVIEW_FILE_MAX);
-    if (!data) return NULL;
-    STB_CAP_BEGIN(PICTURE_STB_CAP);
-    unsigned char *rgba = stbi_load_from_memory(data, (int)len, &w, &h, &ch, 4);
-    STB_CAP_END();
-    free(data);
-    if (!rgba || w > THEME_PREVIEW_W || h > THEME_PREVIEW_H) { stbi_image_free(rgba); return NULL; }
+    unsigned char *rgba = png_rgba(path, THEME_PREVIEW_FILE_MAX, THEME_PREVIEW_W, THEME_PREVIEW_H, &w, &h);
+    if (!rgba) return NULL;
     if (picture_dsc(t, rgba, w, h, alpha, &g_preview.dsc)) { memset(&g_preview.dsc, 0, sizeof g_preview.dsc); return NULL; }
     return &g_preview.dsc;
 }
@@ -599,13 +617,7 @@ const lv_image_dsc_t *ui_logo(void)
     int w, h;
     uint8_t *px = load_png(path, &w, &h);
     if (!px) return NULL;
-    g_logo.header.magic = LV_IMAGE_HEADER_MAGIC;
-    g_logo.header.cf = LV_COLOR_FORMAT_ARGB8888;
-    g_logo.header.w = (uint32_t)w;
-    g_logo.header.h = (uint32_t)h;
-    g_logo.header.stride = (uint32_t)w * 4;
-    g_logo.data_size = (uint32_t)(w * h * 4);
-    g_logo.data = px;
+    argb_dsc(&g_logo, w, h, px);
     return &g_logo;
 }
 
@@ -633,14 +645,7 @@ const lv_image_dsc_t *ui_theme_icon(const theme_t *t, int which)
     uint8_t *px;
     if (load_icon(path, &w, &h, &px) || !px) return NULL;   /* remembered as unusable */
     lv_image_dsc_t *d = &g_icons[slot].dsc;
-    memset(d, 0, sizeof *d);
-    d->header.magic = LV_IMAGE_HEADER_MAGIC;
-    d->header.cf = LV_COLOR_FORMAT_ARGB8888;
-    d->header.w = (uint32_t)w;
-    d->header.h = (uint32_t)h;
-    d->header.stride = (uint32_t)w * 4;
-    d->data = px;                                /* kept: LVGL draws from it */
-    d->data_size = (uint32_t)(w * h * 4);
+    argb_dsc(d, w, h, px);                       /* kept: LVGL draws from it */
     g_icons[slot].ok = 1;
     return d;
 }
@@ -793,7 +798,7 @@ static int load_one(const char *path, const char *dir, const char *file, const c
 static int cmp_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 /* Fathom's own themes that are folders (fathom/assets/themes/NAME/theme.ini,
- * with layouts and pictures: Hifi system, Nocturne, Shell, Side B), after the four files, by name.
+ * with layouts and pictures: Hifi system, Nocturne, Shell, Side B, Undertow), after the four files, by name.
  * The count loaded. */
 static int load_builtin_folders(const char *assets_dir, theme_t *themes, int max)
 {

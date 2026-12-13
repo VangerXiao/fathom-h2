@@ -141,6 +141,7 @@ static void flow_paint(const level_t *l, int budget)
     int shift = S.flow_shift;
     if (t->motion_stepped) shift = shift / 64 * 64;         /* (a pixel theme's moves are steps) */
     flow_draw(g_flow->px, cov, shift, rgb565_of(t->bg), rgb565_of(t->surface), t->corner == THEME_CORNER_ROUND);
+    cover_ink(g_flow->px, FLOW_W, FLOW_H, 0);       /* (a theme's [covers] style = dither: the whole band, as drawn) */
     g_flow_paints++;
     lv_image_cache_drop(&S.flow_dsc);
     lv_obj_invalidate(S.flow_img);

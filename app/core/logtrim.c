@@ -2,6 +2,7 @@
 /* Additional terms under GPLv3 section 7: see LICENSE. */
 /* The logs kept in RAM, kept short (logtrim.h). */
 #include "core/logtrim.h"
+#include "core/path.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -63,8 +64,7 @@ int log_trim_dir(const char *dir, const char *own, const char *extra)
     DIR *d = opendir(dir);
     struct dirent *e;
     while (d && (e = readdir(d))) {
-        size_t l = strlen(e->d_name);
-        if (e->d_name[0] == '.' || l < 5 || strcmp(e->d_name + l - 4, ".log")) continue;   /* (as the shell's *.log) */
+        if (e->d_name[0] == '.' || !path_ends(e->d_name, ".log")) continue;   /* (as the shell's *.log) */
         char path[512];
         if (snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >= (int)sizeof path) continue;
         int mine = own && !strcmp(e->d_name, own);

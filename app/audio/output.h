@@ -84,6 +84,17 @@ void out_alsa_destroy(void *ctx);
 /* For an output that never fades (flush_soft unused: USB DAC mode's relay):
  * 0, no copy of what's queued is kept for it (350-450 KB on the H2's DAC). */
 void out_alsa_set_history(void *ctx, int on);
+/* For an output that must not start the device again by itself (USB DAC
+ * mode's relay: the H2 locks up, interrupts off, when its DAC starts while
+ * the USB gadget's capture runs): 0, write() no longer recovers from an
+ * underrun or a failed start. On an underrun it leaves the device prepared,
+ * stopped and empty, and returns OUT_ALSA_UNDERRUN; any other failure is -1
+ * at once. The caller starts it again when it is safe to. */
+#define OUT_ALSA_UNDERRUN (-3)
+void out_alsa_set_restart(void *ctx, int on);
+/* The frames still to be written before the device starts (0: it has
+ * started, or it isn't open): the silence to write to start it now. */
+long out_alsa_start_frames(void *ctx);
 /* Bit-perfect checks (tools/bitperfect): append every byte written to the card,
  * in the card's own format, to f (NULL: stop). */
 #include <stdio.h>

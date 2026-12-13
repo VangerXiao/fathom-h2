@@ -109,9 +109,8 @@ static int stream_url(const char *u) { return net_url_ok(u, sizeof ((radio_stati
 
 static void member_str(json_t o, const char *name, char *out, size_t cap)
 {
-    json_t v;
     out[0] = '\0';
-    if (json_member(o, name, &v)) json_string(v, out, cap);
+    json_get_string(o, name, out, cap);
 }
 
 /* Walks the elements of the top-level array one by one, so an answer cut short
@@ -143,14 +142,14 @@ int rdir_parse_stations(const char *text, size_t len, radio_station_t *st, rdir_
     walk_t w;
     if (!text || walk_begin(&w, text, len)) return -1;
     int n = 0;
-    json_t o, v;
+    json_t o;
     char codec[32], url[1024], name[256];
     while (n < max && walk_next(&w, &o)) {
         if (json_type(o) != JSON_OBJECT) continue;
         member_str(o, "codec", codec, sizeof codec);
-        int hls = json_member(o, "hls", &v) ? json_bool(v, 0) : 0;
+        int hls = json_get_bool(o, "hls", 0);
         if (!rdir_playable(codec, hls)) continue;
-        if (json_member(o, "lastcheckok", &v) && !json_bool(v, 1)) continue;
+        if (!json_get_bool(o, "lastcheckok", 1)) continue;
         member_str(o, "url_resolved", url, sizeof url);   /* the stream, playlists resolved */
         if (!stream_url(url)) member_str(o, "url", url, sizeof url);
         if (!stream_url(url)) continue;
@@ -174,7 +173,7 @@ int rdir_parse_stations(const char *text, size_t len, radio_station_t *st, rdir_
         if (meta) {
             rdir_meta_t *m = &meta[n];
             memset(m, 0, sizeof *m);
-            long long br = json_member(o, "bitrate", &v) ? json_int(v, 0) : 0;
+            long long br = json_get_int(o, "bitrate", 0);
             for (char *c = codec; *c; c++) *c = (char)toupper((unsigned char)*c);
             if (!strcmp(codec, "UNKNOWN")) snprintf(m->detail, sizeof m->detail, "HLS");
             else if (br > 0 && br < 10000) snprintf(m->detail, sizeof m->detail, "%.8s %lld", codec, br);
@@ -221,13 +220,13 @@ int rdir_parse_countries(const char *text, size_t len, rdir_country_t *out, int 
     walk_t w;
     if (!text || walk_begin(&w, text, len)) return -1;
     int n = 0;
-    json_t o, v;
+    json_t o;
     char name[128], code[8];
     while (n < max && walk_next(&w, &o)) {
         if (json_type(o) != JSON_OBJECT) continue;
         member_str(o, "iso_3166_1", code, sizeof code);
         member_str(o, "name", name, sizeof name);
-        int count = json_member(o, "stationcount", &v) ? (int)json_int(v, 0) : 0;
+        int count = (int)json_get_int(o, "stationcount", 0);
         if (strlen(code) != 2 || !isalpha((unsigned char)code[0]) || !isalpha((unsigned char)code[1])) continue;
         if (count < 1) continue;
         tidy(name);

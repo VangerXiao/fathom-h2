@@ -26,7 +26,6 @@ static const int POD_SPEEDS[] = {100, 125, 150, 175, 200};   /* percent */
 static const setting_t LIBRARY_ROWS[] = {ST_RESCAN, ST_FIND_COVERS, ST_N_SONGS, ST_N_ALBUMS, ST_N_ARTISTS, ST_N_PLAYLISTS, ST_N_UNREAD};
 static const setting_t USB_ROWS[] = {ST_USB_COMPUTER, ST_USB_DRIVE, ST_USB_DAC};
 static const int AUTO_OFFS[] = {5, 15, 30, 0};               /* minutes; 0 = never */
-static const int SLEEPS[] = {0, 15, 30, 45, 60, 90, PLAYER_SLEEP_END_ALBUM};   /* minutes; 0 = off */
 static const setting_t DISPLAY_ROWS[] = {ST_BRIGHTNESS, ST_TIMEOUT, ST_DIM, ST_ON_CHARGING, ST_DARK_KEYS};
 /* Display > Keys with screen off: in the order of UI_DARK_PLAY, _TRACK, _VOLUME's bits */
 static const setting_t DARK_ROWS[] = {ST_DARK_PLAY, ST_DARK_TRACK, ST_DARK_VOLUME};
@@ -113,7 +112,7 @@ int quick_n(void)
 }
 
 /* Settings > Sound's rows: those whose hooks are there. */
-int sound_rows(setting_t *r)
+static int sound_rows(setting_t *r)
 {
     int n = 0;
     for (size_t i = 0; i < sizeof SOUND_ROWS / sizeof SOUND_ROWS[0]; i++) {
@@ -227,6 +226,33 @@ static int levelling_left(int *done, int *total)
     return (int)((int64_t)d * 100 / n);   /* (99 till the last one) */
 }
 
+/* The sleep timer now: 0 off, a timer's minutes left (rounded up, as its row
+ * says them), or PLAYER_SLEEP_END_ALBUM. From the player itself, not the
+ * second's look at it: a step of the wheel shows at once, and the next step
+ * starts from it. */
+static int sleep_now_min(void)
+{
+    if (!S.player) return 0;
+    if (player_sleep_minutes(S.player) == PLAYER_SLEEP_END_ALBUM) return PLAYER_SLEEP_END_ALBUM;
+    return (int)((player_sleep_left_ms(S.player) + 59999) / 60000);
+}
+
+/* The sleep timer's length, a step of the wheel on (dir: +1, -1): Off, then
+ * every 5 minutes to 2 hours, then the end of the album (music only: the
+ * radio and a podcast have no album to end). Each step sets the timer, which
+ * counts from then. */
+void sleep_adjust(int dir)
+{
+    if (!S.player || !dir) return;
+    int album_ok = !(S.now.radio || S.now.podcast);
+    int want = player_sleep_step(sleep_now_min(), dir, album_ok);
+    if (want == sleep_now_min()) return;                 /* at an end: nothing restarted */
+    player_set_sleep(S.player, want);
+    /* (nothing playing that has an album: the player takes that as off; 2 hours stay) */
+    if (want == PLAYER_SLEEP_END_ALBUM && player_sleep_minutes(S.player) != PLAYER_SLEEP_END_ALBUM)
+        player_set_sleep(S.player, PLAYER_SLEEP_MAX_MIN);
+}
+
 void setting_row(setting_t st, int editing, char *main, size_t mn, char *meta, size_t tn)
 {
     switch (st) {
@@ -244,12 +270,17 @@ void setting_row(setting_t st, int editing, char *main, size_t mn, char *meta, s
         snprintf(meta, tn, "%s", tr(R[S.player ? player_repeat(S.player) : 0]));
         break;
     }
-    case ST_SLEEP:
+    case ST_SLEEP: {
+        /* (its length while the wheel sets it, the time left otherwise) */
+        char v[48];
+        int m = sleep_now_min();
         snprintf(main, mn, "%s", tr("Sleep timer"));
-        if (S.player && player_sleep_minutes(S.player) == PLAYER_SLEEP_END_ALBUM) snprintf(meta, tn, "%s", tr("End of album"));
-        else if (S.now.sleep_s > 0) tr_num(meta, tn, "%s min left", (S.now.sleep_s + 59) / 60);
-        else snprintf(meta, tn, "%s", tr("Off"));
+        if (m == PLAYER_SLEEP_END_ALBUM) snprintf(v, sizeof v, "%s", tr("End of album"));
+        else if (m > 0) tr_num(v, sizeof v, editing ? "%s min" : "%s min left", m);
+        else snprintf(v, sizeof v, "%s", tr("Off"));
+        snprintf(meta, tn, editing ? "< %s >" : "%s", v);
         break;
+    }
     case ST_STOP_AFTER:
         snprintf(main, mn, "%s", tr("Stop after this track"));
         snprintf(meta, tn, "%s", on_off(S.player && player_stop_after(S.player)));
@@ -535,7 +566,7 @@ static const char *setting_help(setting_t st)
     case ST_POD_KEEP: return "How many of each show's newest unplayed episodes are downloaded.";
     case ST_POD_CLEAN: return "A played episode's download is deleted after this long.";
     case ST_POD_SPEED: return "Episodes faster, without the voices going up. Music always plays as it is.";
-    case ST_SLEEP: return "Stops the music after a set time or at the end of the album.";
+    case ST_SLEEP: return "Stops the music after a set time or at the end of the album. Press <Play>, then turn the wheel.";
     case ST_RESCAN: return "Read the music folder again, showing how far it has got. Files not read before are tried again. <Back> lets it carry on while you listen.";
     case ST_FIND_COVERS: return "Finds covers online for albums without one. Keeps only sure matches.";
     case ST_N_SONGS: case ST_N_ALBUMS: case ST_N_ARTISTS: case ST_N_PLAYLISTS: return "Library counts.";
@@ -737,11 +768,7 @@ void setting_ok(setting_t st)
         break;
     case ST_SHUFFLE: if (S.player) player_set_shuffle(S.player, !player_shuffle(S.player)); break;
     case ST_REPEAT: if (S.player) player_set_repeat(S.player, (repeat_t)((player_repeat(S.player) + 1) % 3)); break;
-    case ST_SLEEP:
-        if (!S.player) break;
-        /* (SLEEPS[0]: off; the radio or a podcast playing has no album to end: not offered) */
-        player_set_sleep(S.player, next_of(SLEEPS, (int)COUNT_OF(SLEEPS) - (S.now.radio || S.now.podcast), player_sleep_minutes(S.player), 0));
-        break;
+    case ST_SLEEP: if (S.player) S.editing = !S.editing; break;   /* its length, with the wheel (sleep_adjust) */
     case ST_STOP_AFTER: if (S.player) player_set_stop_after(S.player, !player_stop_after(S.player)); break;
     case ST_DIM: setting_flip("display.dim", UI_DIM_DEFAULT); break;
     case ST_ON_CHARGING: setting_flip("display.on_charging", UI_ON_CHARGING_DEFAULT); break;

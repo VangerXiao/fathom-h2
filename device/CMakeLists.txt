@@ -70,7 +70,7 @@ endif()
 set(FATHOM_BOARD_SOURCES disp_drm.c audio_route.c)
 
 add_executable(fathom-player
-  main.c early.c output.c usbmode.c clockset.c updates.c radiohooks.c power.c bgscan.c packs.c levelling.c input.c uac_relay.c bt.c wifi.c share.c ssh.c shell.c tlscert.c radiometa.c out_router.c ff_trim.c jpeg_trim.c updater.c uninstaller.c ${ROOT}/app/audio/out_bt.c ${FATHOM_BOARD_SOURCES}
+  main.c early.c output.c usbmode.c clockset.c updates.c radiohooks.c power.c bgscan.c packs.c levelling.c input.c uac_relay.c bt.c wifi.c share.c ssh.c shell.c tlscert.c radiometa.c out_router.c ff_trim.c jpeg_trim.c updater.c uninstaller.c screen.c netglue.c ${ROOT}/app/audio/out_bt.c ${FATHOM_BOARD_SOURCES}
   ${FATHOM_SRC_CORE}
   ${FATHOM_SRC_LIBRARY_BASE} ${FATHOM_SRC_LIBRARY}
   ${FATHOM_SRC_SHUFFLE}
@@ -89,7 +89,7 @@ add_executable(fathom-player
 target_include_directories(fathom-player PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${ROOT}/app ${ROOT}/third_party ${DEPS_STATIC_INCLUDE_DIRS})
 # The interface's screens without the stack protector too (decision 7): they
 # handle no bytes from outside themselves (tags, playlists, feeds and themes
-# come parsed by the library, net/ and theme.c/layout.c, which keep it). Not
+# come parsed by the library, net/ and theme.c/layout*.c, which keep it). Not
 # fonts.c (it reads a font's tables) or assets.c (it loads the theme's files).
 set(FATHOM_UI_NO_SSP ${FATHOM_SRC_UI})
 list(FILTER FATHOM_UI_NO_SSP EXCLUDE REGEX "/(fonts|assets)\\.c$")
@@ -120,23 +120,30 @@ set_source_files_properties(${ROOT}/app/library/stb_impl.c PROPERTIES COMPILE_OP
 # builds and fills them, a little work per key; LVGL draws them). Decoding,
 # the engine and outputs, the display, input, the scan's walk and cover
 # scaling, and image decoding stay at -O2.
-set_property(SOURCE main.c early.c output.c usbmode.c clockset.c updates.c radiohooks.c power.c bgscan.c packs.c levelling.c bt.c wifi.c share.c ssh.c shell.c tlscert.c radiometa.c updater.c
+set_property(SOURCE main.c early.c output.c usbmode.c clockset.c updates.c radiohooks.c power.c bgscan.c packs.c levelling.c bt.c wifi.c share.c ssh.c shell.c tlscert.c radiometa.c updater.c screen.c netglue.c
   ${ROOT}/app/core/settings.c ${ROOT}/app/core/lang.c
   ${ROOT}/app/library/tags.c ${ROOT}/app/library/cue.c ${ROOT}/app/library/playlist.c
   ${ROOT}/app/shuffle/shuffle.c
   ${ROOT}/app/net/http.c ${ROOT}/app/net/json.c ${ROOT}/app/net/radiodir.c ${ROOT}/app/net/radioicon.c
-  ${ROOT}/app/net/podcast.c ${ROOT}/app/net/podsync.c ${ROOT}/app/net/coverfind.c ${ROOT}/app/net/netclock.c
+  ${ROOT}/app/net/podcast.c ${ROOT}/app/net/podstore.c ${ROOT}/app/net/podsync.c ${ROOT}/app/net/coverfind.c ${ROOT}/app/net/netclock.c
   ${ROOT}/app/net/unzip.c ${ROOT}/app/net/update.c ${ROOT}/app/net/packfetch.c ${ROOT}/app/net/lyricfind.c
   ${ROOT}/app/library/lyrics.c
-  ${ROOT}/app/player/player.c ${ROOT}/app/player/radio.c ${ROOT}/app/player/rfmeta.c
+  ${ROOT}/app/player/player.c ${ROOT}/app/player/player_save.c ${ROOT}/app/player/player_streams.c
+  ${ROOT}/app/player/radio.c ${ROOT}/app/player/rfmeta.c
+  ${ROOT}/app/player/waver.c ${ROOT}/app/player/wavestore.c
   ${ROOT}/app/ui/theme.c ${ROOT}/app/ui/fonts.c ${ROOT}/app/ui/assets.c ${ROOT}/app/ui/ui.c
   ${ROOT}/app/ui/ui_graphs.c ${ROOT}/app/ui/ui_lyrics.c ${ROOT}/app/ui/layout.c
+  ${ROOT}/app/ui/layout_parse.c ${ROOT}/app/ui/layout_check.c
   ${ROOT}/app/ui/ui_covers.c ${ROOT}/app/ui/ui_rows.c ${ROOT}/app/ui/ui_home.c
+  ${ROOT}/app/ui/ui_slide.c
   ${ROOT}/app/ui/ui_flow.c ${ROOT}/app/ui/ui_coverfind.c ${ROOT}/app/ui/ui_eq.c
+  ${ROOT}/app/ui/ui_np.c
   ${ROOT}/app/ui/ui_theme_edit.c ${ROOT}/app/ui/ui_radio.c ${ROOT}/app/ui/ui_podcasts.c
+  ${ROOT}/app/ui/ui_header.c
   ${ROOT}/app/ui/ui_clock.c ${ROOT}/app/ui/ui_overlays.c ${ROOT}/app/ui/ui_typing.c
   ${ROOT}/app/ui/ui_scroll.c ${ROOT}/app/ui/ui_context.c ${ROOT}/app/ui/ui_settings.c
   ${ROOT}/app/ui/ui_pane.c
+  ${ROOT}/app/ui/ui_tiles.c
   ${ROOT}/app/ui/ui_grid.c
   APPEND PROPERTY COMPILE_OPTIONS -Os)
 # Link-time optimisation of the player's own code (the libraries are plain
@@ -200,6 +207,18 @@ target_compile_options(fathom-bitperfect PRIVATE -Wall -Wextra -Wno-unused-param
 target_compile_definitions(fathom-bitperfect PRIVATE FATHOM_HAVE_FFMPEG FATHOM_HAVE_VORBIS FATHOM_VORBIS_TREMOR)
 target_link_options(fathom-bitperfect PRIVATE -static)
 target_link_libraries(fathom-bitperfect PRIVATE ${DEPS_STATIC_LDFLAGS} pthread m)
+
+# A song's waveform measured whole and sampled, timed (tools/wave-bench). Not
+# installed; copied by hand.
+add_executable(fathom-wave-bench
+  ${ROOT}/tools/wave-bench/main.c
+  ${ROOT}/app/audio/wave.c
+  ${FATHOM_SRC_DECODE_TOOL})
+target_include_directories(fathom-wave-bench PRIVATE ${ROOT}/app ${DEPS_STATIC_INCLUDE_DIRS})
+target_compile_options(fathom-wave-bench PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_compile_definitions(fathom-wave-bench PRIVATE FATHOM_HAVE_FFMPEG FATHOM_HAVE_VORBIS FATHOM_VORBIS_TREMOR)
+target_link_options(fathom-wave-bench PRIVATE -static)
+target_link_libraries(fathom-wave-bench PRIVATE ${DEPS_STATIC_LDFLAGS} pthread m)
 
 # Library scan without the UI (tools/fathom-scan): tags, formats and cover art of a
 # folder into a database. Not installed; copied by hand.

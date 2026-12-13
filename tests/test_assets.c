@@ -454,10 +454,10 @@ int main(void)
     long before = t_peak_kb();
     int n = ui_load_themes(FATHOM_ASSETS_DIR, g_dir, g_themes, UI_MAX_THEMES);
     long grew = t_peak_kb() - before;
-    /* (and a ninth, Side A, in Fathom's own code: not in its public copy) */
+    /* (and a tenth, Side A, in Fathom's own code: not in its public copy) */
     struct stat side_a;
-    int fathom_n = 8 + !stat(FATHOM_ASSETS_DIR "/themes/Side A", &side_a);
-    CHECKF(fathoms(g_themes, n) == fathom_n, "Fathom's own themes: the four files, Hifi system, Nocturne, Shell and Side B: %d", fathoms(g_themes, n));
+    int fathom_n = 9 + !stat(FATHOM_ASSETS_DIR "/themes/Side A", &side_a);
+    CHECKF(fathoms(g_themes, n) == fathom_n, "Fathom's own themes: the four files, Hifi system, Nocturne, Shell, Side B and Undertow: %d", fathoms(g_themes, n));
     CHECKF(n == fathoms(g_themes, n) + 10, "the built-in themes and the ten made here: %d", n);
     CHECKF(grew < 4 * 1024, "reading the themes took %ld KB (a 2048 x 2048 icon decoded is over 30 MB)", grew);
 

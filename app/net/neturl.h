@@ -13,6 +13,7 @@
 #define FATHOM_NETURL_H
 
 #include <stddef.h>
+#include <string.h>
 
 /* net_url_ok's flags */
 #define NET_URL_PUBLIC 1    /* its host out on the internet (net_host_public), not a home network's */
@@ -36,6 +37,29 @@ int net_host_public(const char *url, int dyn);
 
 /* 1 if both addresses are http(s) and name the same host and port. */
 int net_same_host(const char *a, const char *b);
+
+/* The host of an address, for a log line or a message (never the whole
+ * address: it may carry a login or a subscriber's key): what follows "://"
+ * (the whole string if there is none), a login before '@' dropped, the port
+ * cut, an IPv6 number kept in its brackets, lower-cased, at most cap - 1
+ * bytes. "" for NULL. In the header, not neturl.c: the decoders use it too,
+ * and fathom-scan links them without the net folder's files. */
+static inline void net_url_host(const char *url, char *out, size_t cap)
+{
+    if (!cap) return;
+    out[0] = '\0';
+    if (!url) return;
+    const char *p = strstr(url, "://");
+    p = p ? p + 3 : url;
+    size_t n = strcspn(p, "/?#");                    /* the authority: [login@]host[:port] */
+    for (size_t i = 0; i < n; i++) if (p[i] == '@') { p += i + 1; n -= i + 1; i = (size_t)-1; }
+    size_t h = 0;
+    if (n && p[0] == '[') { while (h < n && p[h] != ']') h++; if (h < n) h++; }   /* ("[::1]:8080") */
+    else while (h < n && p[h] != ':') h++;
+    if (h >= cap) h = cap - 1;
+    for (size_t i = 0; i < h; i++) out[i] = (char)(p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i]);
+    out[h] = '\0';
+}
 
 /* 1 if s, from an answer, can name one file on the card (FAT) and be kept
  * in a line of the settings: not empty, not "." or "..", under

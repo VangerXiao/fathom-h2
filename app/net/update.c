@@ -5,6 +5,8 @@
 #include "core/thread.h"
 #include "core/fsafe.h"
 #include "core/lang.h"   /* N_(): the texts the UI translates */
+#include "core/path.h"
+#include "core/utf8.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -72,24 +74,79 @@ int update_auto_due(int64_t now, int64_t last_ok, int64_t last_try)
     return now - last_ok >= UPDATE_AUTO_EVERY && now - last_try >= UPDATE_AUTO_RETRY;
 }
 
-/* ---------- GitHub's answer ---------- */
+/* ---------- a release's notes ---------- */
 
-static int has_suffix(const char *s, const char *suf)
+/* A point's words without Markdown's marks, into out (cap > 0): its length */
+static size_t notes_point(const char *s, size_t n, char *out, size_t cap)
 {
-    size_t a = strlen(s), b = strlen(suf);
-    return a >= b && !strcmp(s + a - b, suf);
+    size_t o = 0;
+    for (size_t i = 0; i < n && o + 1 < cap; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '*' || c == '`') continue;                    /* **bold**, `code` */
+        if (c == '[') {                                        /* [words](address): the words */
+            const char *e = memchr(s + i, ']', n - i);
+            if (e && e + 1 < s + n && e[1] == '(' && memchr(e, ')', (size_t)(s + n - e))) continue;
+        }
+        if (c == ']' && i + 1 < n && s[i + 1] == '(') {
+            const char *e = memchr(s + i, ')', n - i);
+            if (e) { i = (size_t)(e - s); continue; }
+        }
+        if (c < 0x20 || c == 0x7F) continue;
+        out[o++] = (char)c;
+    }
+    while (o && out[o - 1] == ' ') o--;
+    o = utf8_whole(out, o);
+    out[o] = '\0';
+    return o;
 }
+
+void update_notes_summary(const char *notes, char *out, size_t cap)
+{
+    size_t o = 0;
+    int points = 0;
+    if (cap) out[0] = '\0';
+    if (!notes || cap < 2) return;
+    for (const char *p = notes; *p && points < UPDATE_NOTES_POINTS;) {
+        const char *e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        const char *line = p;
+        p += n + (e != NULL);
+        if (n && line[n - 1] == '\r') n--;                     /* (GitHub's notes end their lines \r\n) */
+        if (n >= 3 && !strncmp(line, "## ", 3)) break;         /* the first heading: the summary is over */
+        size_t in = strspn(line, " ");
+        if (in > n) in = n;
+        if (n - in < 2 || line[in] != '-' || line[in + 1] != ' ') continue;
+        char point[UPDATE_NOTES_POINT + 1];
+        size_t len = notes_point(line + in + 2, n - in - 2, point, sizeof point);
+        if (!len) continue;
+        size_t need = (o ? 1 : 0) + (in ? 2 : 0) + len;
+        if (o + need + 1 > cap) break;                         /* (whole points only) */
+        if (o) out[o++] = '\n';
+        if (in) { out[o++] = ' '; out[o++] = ' '; }
+        memcpy(out + o, point, len);
+        o += len;
+        out[o] = '\0';
+        points++;
+    }
+}
+
+/* ---------- GitHub's answer ---------- */
 
 int update_parse_release(const char *json, size_t len, update_release_t *r)
 {
     memset(r, 0, sizeof *r);
-    json_t root = json_root(json, len), v, assets, a;
+    json_t root = json_root(json, len), assets, a;
     if (json_type(root) != JSON_OBJECT) return -1;
-    if (!json_member(root, "tag_name", &v) || json_string(v, r->tag, sizeof r->tag) <= 0) return -1;
-    if (json_member(root, "draft", &v) && json_bool(v, 0)) return -1;
-    if (json_member(root, "prerelease", &v) && json_bool(v, 0)) return -1;
+    if (json_get_string(root, "tag_name", r->tag, sizeof r->tag) <= 0) return -1;
+    if (json_get_bool(root, "draft", 0)) return -1;
+    if (json_get_bool(root, "prerelease", 0)) return -1;
     int ver[3];
     if (update_parse_version(r->tag, ver) != 0 || !net_name_ok(r->tag)) return -1;   /* ("v1.0.0+" and anything: kept in the settings) */
+    {   /* what's new in it: the summary at the notes' start (their first 4 KB hold it) */
+        char body[4096] = "";
+        json_get_string(root, "body", body, sizeof body);
+        update_notes_summary(body, r->notes, sizeof r->notes);
+    }
     if (!json_member(root, "assets", &assets) || json_type(assets) != JSON_ARRAY) return -1;
     /* Each release carries the zip twice, byte for byte: fathom-h2-VERSION.zip
      * for people, OTA_fathom-h2-VERSION for this updater, so GitHub's download
@@ -102,16 +159,16 @@ int update_parse_release(const char *json, size_t len, update_release_t *r)
     size_t at = 0;
     while (json_next(assets, &at, &a)) {
         char name[128], url[512], state[32] = "", digest[80] = "";
-        if (!json_member(a, "name", &v) || json_string(v, name, sizeof name) <= 0) continue;
+        if (json_get_string(a, "name", name, sizeof name) <= 0) continue;
         if (!net_name_ok(name)) continue;                             /* (it names a file in the stage) */
-        int score = !strcmp(name, ota) ? 3 : !strcmp(name, want) ? 2 : !strncmp(name, "fathom-h2-", 10) && has_suffix(name, ".zip") ? 1 : 0;
+        int score = !strcmp(name, ota) ? 3 : !strcmp(name, want) ? 2 : !strncmp(name, "fathom-h2-", 10) && path_ends(name, ".zip") ? 1 : 0;
         if (score <= best) continue;
-        if (json_member(a, "state", &v)) json_string(v, state, sizeof state);
+        json_get_string(a, "state", state, sizeof state);
         if (state[0] && strcmp(state, "uploaded")) continue;          /* still uploading */
-        if (!json_member(a, "browser_download_url", &v) || json_string(v, url, sizeof url) <= 0) continue;
-        long long size = json_member(a, "size", &v) ? json_int(v, -1) : -1;
+        if (json_get_string(a, "browser_download_url", url, sizeof url) <= 0) continue;
+        long long size = json_get_int(a, "size", -1);
         if (size <= 0) continue;
-        if (json_member(a, "digest", &v)) json_string(v, digest, sizeof digest);
+        json_get_string(a, "digest", digest, sizeof digest);
         int has_digest = !strncmp(digest, "sha256:", 7) && strlen(digest) == 7 + 64;
         /* Over HTTPS. Plain http only for a release served from a computer
          * for testing (update.api set to it): with a digest, and from a host
@@ -609,12 +666,7 @@ static void mark_new_player(const char *stage, const char *path)
 {
     char ready[1024], text[200] = "";
     snprintf(ready, sizeof ready, "%s/READY", stage);
-    FILE *f = fopen(ready, "re");
-    if (f) {
-        if (!fgets(text, sizeof text - 1, f)) text[0] = '\0';
-        fclose(f);
-    }
-    text[strcspn(text, "\r\n")] = '\0';
+    file_first_line(ready, text, sizeof text - 1);
     strcat(text, "\n");
     if (write_marker(path, text)) fprintf(stderr, "update: can't mark the new player: %s\n", strerror(errno));
 }

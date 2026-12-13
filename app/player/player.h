@@ -17,6 +17,7 @@
 #include "audio/engine.h"
 #include "library/library.h"
 #include "player/radio.h"
+#include "player/waver.h"
 
 typedef struct player player_t;
 
@@ -120,6 +121,14 @@ int  player_stop_after(const player_t *p);
 void player_set_sleep(player_t *p, int minutes);
 int  player_sleep_minutes(const player_t *p);   /* the setting, 0 = off */
 uint32_t player_sleep_left_ms(const player_t *p);   /* a timer's time left (0: off, or the end of the album) */
+/* The sleep timer's length after one step of the wheel: from `minutes` (off: 0;
+ * a timer: its minutes left; PLAYER_SLEEP_END_ALBUM) to the next multiple of
+ * 5 minutes up (dir > 0) or down (dir < 0), between off and 2 hours. With
+ * album_ok, one more step past 2 hours is the end of the album. It stops at
+ * both ends. */
+#define PLAYER_SLEEP_STEP_MIN 5
+#define PLAYER_SLEEP_MAX_MIN 120
+int  player_sleep_step(int minutes, int dir, int album_ok);
 
 /* Volume levelling: from the next track on (the one playing keeps its level). */
 void    player_set_levelling(player_t *p, levelling_t mode);
@@ -137,6 +146,23 @@ void    player_queue_move(player_t *p, int i, int dir);   /* swap with the next 
 void    player_queue_remove(player_t *p, int i);
 void    player_queue_clear(player_t *p);                  /* everything after the current track */
 void    player_queue_jump(player_t *p, int i);            /* play upcoming track i now */
+/* The whole play order, the songs before the one playing too (they stay in
+ * it, greyed in the Queue: Previous goes back through them): how many songs
+ * it has (0: nothing cued), where the one playing is in it (-1: none), the
+ * song at a place (-1: none there), and the one at a place played now, one
+ * heard already or one to come (the one playing: nothing done). The queue's
+ * functions above count from the song after the one playing: their i is a
+ * place here less player_order_pos() + 1. */
+int     player_order_len(const player_t *p);
+int     player_order_pos(const player_t *p);
+int64_t player_order_at(const player_t *p, int i);
+void    player_order_jump(player_t *p, int i);
+
+/* The waveform of the song that is playing (player/waver.h), kept in the file
+ * `store` (NULL: none are made, as at first). player_tick tells the worker
+ * what plays; ask it (player_waver; NULL: off) for the levels. */
+void player_set_waves(player_t *p, const char *store);
+waver_t *player_waver(player_t *p);
 
 /* For tests: called for each file the player asks the kernel to read ahead
  * (the next track's: its path and how many bytes from its start), whether or
@@ -168,7 +194,9 @@ void player_restore_albums(player_t *p);
 /* Internet radio: play station i of `st` (a copy is kept). The queue is kept
  * as it was, cued where it was left; playing anything from the library leaves
  * the radio. On the radio, Play/pause stops (the stream is live) and Play
- * connects again; Next and Previous change station. */
+ * connects again; Next and Previous change station. Of a list longer than
+ * RADIO_MAX the copy is its first RADIO_MAX stations, or, for a station past
+ * them, the RADIO_MAX round it. */
 void player_radio_play(player_t *p, const radio_station_t *st, int n, int i);
 /* Another list under the station that's on, which must be st[i] (else nothing):
  * Next and Previous go through it from there. The sound isn't interrupted. */

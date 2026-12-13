@@ -69,7 +69,6 @@ dsd2pcm_t *dsd2pcm_new(unsigned ratio, unsigned channels);
  * as if none were kept (tests: the samples must be the same either way). */
 void      dsd2pcm_keep_tables(int on);
 void      dsd2pcm_free(dsd2pcm_t *c);
-void      dsd2pcm_reset(dsd2pcm_t *c);                 /* as after silence */
 /* Where channel ch's bytes for the next run go (DSD_CHUNK * ratio / 8 of room). */
 uint8_t  *dsd2pcm_in(dsd2pcm_t *c, unsigned ch);
 /* n frames (n * ratio / 8 bytes per channel, already in dsd2pcm_in) into out:
@@ -80,7 +79,5 @@ void      dsd2pcm_run(dsd2pcm_t *c, long n, int32_t *out);
 unsigned  dsd2pcm_delay(const dsd2pcm_t *c);
 /* Output frames that still depend on what came before a reset, after it. */
 unsigned  dsd2pcm_span(const dsd2pcm_t *c);
-/* dst carries on from src's history (same ratio and channels). */
-void      dsd2pcm_copy(dsd2pcm_t *dst, const dsd2pcm_t *src);
 
 #endif

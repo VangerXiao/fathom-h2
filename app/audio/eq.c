@@ -14,12 +14,16 @@
  */
 #include "audio/eq.h"
 #include "audio/pcm.h"
+#include "core/fsafe.h"
+#include "core/path.h"
 
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #define FRAC 28                              /* coefficients: Q4.28 */
 
@@ -129,6 +133,80 @@ int eq_load(const char *path, eq_profile_t *p, char *err, size_t cap)
     fclose(f);
     text[n] = '\0';
     return eq_parse(text, p, err, cap);
+}
+
+/* ---- the profiles on the card (eq.h) ---- */
+
+/* A profile's name from its file's (out, 64 bytes): without ".txt" and AutoEQ's
+ * " ParametricEQ", and no longer than 63 bytes, cut between two characters.
+ * 0: not a profile's file. */
+static int store_name(const char *file, char out[64])
+{
+    size_t len = strlen(file);
+    if (file[0] == '.' || !path_ends_ci(file, ".txt")) return 0;
+    size_t keep = len - 4;
+    static const char sfx[] = " ParametricEQ";               /* AutoEQ's file names */
+    if (keep > sizeof sfx - 1 && !strncasecmp(file + keep - (sizeof sfx - 1), sfx, sizeof sfx - 1))
+        keep -= sizeof sfx - 1;
+    if (keep > 63) {
+        keep = 63;
+        while (keep > 0 && ((unsigned char)file[keep] & 0xC0) == 0x80) keep--;   /* (not through a character) */
+    }
+    memcpy(out, file, keep);
+    out[keep] = '\0';
+    return 1;
+}
+
+/* The profiles in DATA/eq: their names, sorted. */
+int eq_store_names(const char *data, char names[][64], int max)
+{
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/eq", data);
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < max)
+        if (store_name(e->d_name, names[n])) n++;
+    closedir(d);
+    qsort(names, (size_t)n, 64, (int (*)(const void *, const void *))strcasecmp);
+    return n;
+}
+
+/* A profile's file: AutoEQ's "NAME ParametricEQ.txt" if there is one, else "NAME.txt";
+ * and for a name that is a longer file name cut (eq_store_names: 63 bytes), that file:
+ * the first of them, should two be cut to the same. */
+void eq_store_path(const char *data, const char *name, char *out, size_t cap)
+{
+    snprintf(out, cap, "%s/eq/%s ParametricEQ.txt", data, name);
+    if (!access(out, R_OK)) return;
+    snprintf(out, cap, "%s/eq/%s.txt", data, name);
+    if (strlen(name) < 60 || !access(out, R_OK)) return;     /* (a cut name: 63 bytes, less a character's 3 at most) */
+    char dir[600], best[256] = "", as[64];
+    snprintf(dir, sizeof dir, "%s/eq", data);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)))
+        if (strlen(e->d_name) < sizeof best && store_name(e->d_name, as) && !strcmp(as, name) &&
+            (!best[0] || strcmp(e->d_name, best) < 0))
+            snprintf(best, sizeof best, "%s", e->d_name);
+    closedir(d);
+    if (best[0]) snprintf(out, cap, "%s/eq/%s", data, best);
+}
+
+int eq_save(const char *path, const eq_profile_t *p)
+{
+    static const char *const type[] = {"PK", "LSC", "HSC"};
+    char tmp[720];
+    if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return -1;   /* (the hooks' paths are 700 at most) */
+    FILE *f = fopen(tmp, "we");
+    if (!f) return -1;
+    fprintf(f, "Preamp: %.1f dB\n", p->preamp_db);
+    for (int i = 0; i < p->n; i++)
+        fprintf(f, "Filter %d: ON %s Fc %.0f Hz Gain %.1f dB Q %.2f\n", i + 1, type[p->band[i].type],
+                p->band[i].fc, p->band[i].gain_db, p->band[i].q);
+    return file_commit(f, 1, tmp, path) ? -1 : 0;
 }
 
 /* ---- coefficients (double, once) ---- */

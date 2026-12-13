@@ -205,3 +205,21 @@ int json_bool(json_t v, int def)
     if (json_type(v) == JSON_NUMBER) return json_int(v, def) != 0;
     return def;
 }
+
+long json_get_string(json_t obj, const char *name, char *out, size_t cap)
+{
+    json_t v;
+    return json_member(obj, name, &v) ? json_string(v, out, cap) : -1;
+}
+
+long long json_get_int(json_t obj, const char *name, long long def)
+{
+    json_t v;
+    return json_member(obj, name, &v) ? json_int(v, def) : def;
+}
+
+int json_get_bool(json_t obj, const char *name, int def)
+{
+    json_t v;
+    return json_member(obj, name, &v) ? json_bool(v, def) : def;
+}

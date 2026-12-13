@@ -5,10 +5,6 @@
  * wpa_supplicant's answers read (what wifi.c asks it while connected, in place
  * of `fathom-wifi status`). */
 #define _GNU_SOURCE   /* (as shell.c: pipe2, on Linux) */
-#include <pthread.h>
-#ifdef __APPLE__   /* (macOS has no pthread_condattr_setclock; the timed waits aren't tested here) */
-#define pthread_condattr_setclock(a, c) ((void)(a))
-#endif
 #include "../device/shell.c"
 
 #include <sys/stat.h>

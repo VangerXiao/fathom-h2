@@ -541,13 +541,7 @@ int out_bt_create(audio_output_t *out, const char *bt_dir)
     snprintf(o->helper, sizeof o->helper, "%s/../bin/fathom-avrcp", bt_dir);
     snprintf(o->libs, sizeof o->libs, "%s/usr/lib:%s/lib", bt_dir, bt_dir);
     o->fd = o->ctrl = -1;
-    pthread_mutexattr_t ma;                    /* priority inheritance: the playback thread waits on it (engine.c) */
-    pthread_mutexattr_init(&ma);
-#if defined(__linux__) && defined(PTHREAD_PRIO_INHERIT)
-    pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT);
-#endif
-    if (pthread_mutex_init(&o->mu, &ma)) pthread_mutex_init(&o->mu, NULL);
-    pthread_mutexattr_destroy(&ma);
+    mutex_init_pi(&o->mu);                     /* priority inheritance: the playback thread waits on it (engine.c) */
     signal(SIGPIPE, SIG_IGN);                  /* a dropped link is a write error, not a kill */
     *out = (audio_output_t){.open = bt_open, .write = bt_write, .delay = bt_delay, .drain = bt_drain, .flush = bt_flush,
                             .pause = bt_pause, .close = bt_close, .describe = bt_describe, .ctx = o,

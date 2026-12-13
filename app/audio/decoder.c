@@ -26,6 +26,7 @@
 #include "audio/streamlist.h"
 #include "net/netclock.h"
 #include "net/dnscache.h"
+#include "net/neturl.h"
 #endif
 #include "audio/mp3_guess.h"
 #include "library/cue.h"
@@ -791,6 +792,19 @@ static int net_why(int err)
     return DECODER_WHY_NET;
 }
 
+/* A stream that couldn't be opened, in the log by its host and the reason (as
+ * net/http.c's http_log_failed says a failed request: the host only, since an
+ * episode's address may carry its subscriber's key). Until this the log had
+ * nothing of it but the clock being asked for, which told neither which
+ * address nor why (the owner's podcast that "couldn't connect", 2026-12-09). */
+static void log_open_failed(const char *url, int err)
+{
+    char host[128] = "", why[AV_ERROR_MAX_STRING_SIZE];
+    if (url && strstr(url, "://")) net_url_host(url, host, sizeof host);   /* (no "://": "?", as before) */
+    fprintf(stderr, "stream: %s: couldn't be opened (%s)\n", host[0] ? host : "?",
+            err ? av_make_error_string(why, sizeof why, err) : "reached, but not audio it can play");
+}
+
 /* A stream, through any playlists in the way: a link ending in .m3u, .m3u8 or
  * .pls is read for the stream it names (a playlist may name another), or is
  * HLS; a link that doesn't open as audio is looked at once more in case it's
@@ -828,6 +842,7 @@ out:
      * refused; the time is asked for, and the radio's next try finds it set) */
     if (r && !flag_get(d->abort) && netclock_net_failed) netclock_net_failed(path);
     if (r && !flag_get(d->abort)) t_open_why = net_why(d->net_err);
+    if (r && !flag_get(d->abort)) log_open_failed(path, d->net_err);
     return r;
 }
 #endif

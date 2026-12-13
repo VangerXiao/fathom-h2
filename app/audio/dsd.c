@@ -24,6 +24,7 @@
 #define _FILE_OFFSET_BITS 64
 #include "dsd.h"
 #include "core/bytes.h"
+#include "core/fsafe.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -169,6 +170,8 @@ static int take_tables(dsd2pcm_t *c)
     return 0;
 }
 
+static void dsd2pcm_reset(dsd2pcm_t *c);
+
 dsd2pcm_t *dsd2pcm_new(unsigned ratio, unsigned channels)
 {
     if (ratio < 16 || ratio % 16 || ratio > 128 || channels < 1 || channels > 2) return NULL;
@@ -211,7 +214,8 @@ void dsd2pcm_free(dsd2pcm_t *c)
     free(c);
 }
 
-void dsd2pcm_reset(dsd2pcm_t *c)
+/* as after silence */
+static void dsd2pcm_reset(dsd2pcm_t *c)
 {
     for (unsigned k = 0; k < c->ch; k++) {
         memset(c->b[k], SILENCE, c->l1 - 1);
@@ -220,7 +224,8 @@ void dsd2pcm_reset(dsd2pcm_t *c)
     }
 }
 
-void dsd2pcm_copy(dsd2pcm_t *dst, const dsd2pcm_t *src)
+/* dst carries on from src's history (same ratio and channels). */
+static void dsd2pcm_copy(dsd2pcm_t *dst, const dsd2pcm_t *src)
 {
     for (unsigned k = 0; k < dst->ch; k++) {
         memcpy(dst->b[k], src->b[k], dst->l1 - 1);
@@ -287,11 +292,6 @@ void dsd2pcm_run(dsd2pcm_t *c, long n, int32_t *out)
 /* ---------- the files ---------- */
 
 
-static int read_at(FILE *f, uint64_t at, void *buf, size_t n)
-{
-    return fseeko(f, (off_t)at, SEEK_SET) == 0 && fread(buf, 1, n, f) == n ? 0 : -1;
-}
-
 /* rate / (64 x 44.1 kHz or 64 x 48 kHz): 1, 2, 4 (DSD64, 128, 256); 0 otherwise */
 static unsigned rate_mult(uint32_t rate)
 {
@@ -320,7 +320,7 @@ static int probe_dsf(FILE *f, dsd_info_t *in, const uint8_t *h)
     uint64_t at = le64(h + 4);                        /* the "DSD " chunk's size: 28 */
     uint64_t meta = le64(h + 20);
     uint8_t c[52];
-    if (at < 28 || read_at(f, at, c, sizeof c) || memcmp(c, "fmt ", 4)) return -1;
+    if (at < 28 || file_read_at(f, at, c, sizeof c) || memcmp(c, "fmt ", 4)) return -1;
     uint64_t fsz = le64(c + 4);
     if (le32(c + 16) != 0) return -1;                 /* format id 0: DSD raw */
     in->channels = le32(c + 24);
@@ -332,7 +332,7 @@ static int probe_dsf(FILE *f, dsd_info_t *in, const uint8_t *h)
     in->lsb_first = bits == 1;
     uint8_t d[12];
     at += fsz;
-    if (fsz < 52 || read_at(f, at, d, sizeof d) || memcmp(d, "data", 4) || le64(d + 4) < 12) return -1;
+    if (fsz < 52 || file_read_at(f, at, d, sizeof d) || memcmp(d, "data", 4) || le64(d + 4) < 12) return -1;
     in->data = at + 12;
     in->bytes = samples / 8;
     /* (the format's one block size. Any up to 1 MB was taken: at 1, a seek and a read for each byte) */
@@ -342,7 +342,7 @@ static int probe_dsf(FILE *f, dsd_info_t *in, const uint8_t *h)
     if (in->bytes > room) in->bytes = room;
     if (meta) {
         uint8_t id[10];
-        if (read_at(f, meta, id, sizeof id) == 0 && !memcmp(id, "ID3", 3)) {
+        if (file_read_at(f, meta, id, sizeof id) == 0 && !memcmp(id, "ID3", 3)) {
             in->id3 = meta;
             in->id3_len = 10 + ((uint64_t)(id[6] & 0x7f) << 21 | (uint64_t)(id[7] & 0x7f) << 14 |
                                 (uint64_t)(id[8] & 0x7f) << 7 | (id[9] & 0x7f));
@@ -356,7 +356,7 @@ static int probe_dsf(FILE *f, dsd_info_t *in, const uint8_t *h)
 static void dff_text(FILE *f, uint64_t at, uint64_t size, char *out, size_t cap)
 {
     uint8_t n[4];
-    if (size < 4 || read_at(f, at, n, 4)) return;
+    if (size < 4 || file_read_at(f, at, n, 4)) return;
     uint32_t len = be32(n);
     if (len > size - 4) len = (uint32_t)(size - 4);
     if (len >= cap) len = (uint32_t)cap - 1;
@@ -373,15 +373,15 @@ static int probe_dff(FILE *f, dsd_info_t *in, const uint8_t *h)
     in->dff = 1;
     uint64_t end = 12 + be64(h + 4), at = 16;
     int have_cmpr = 0, chunks = 0;
-    for (uint8_t c[12]; at + 12 <= end && chunks++ < DFF_MAX_CHUNKS && read_at(f, at, c, 12) == 0;) {
+    for (uint8_t c[12]; at + 12 <= end && chunks++ < DFF_MAX_CHUNKS && file_read_at(f, at, c, 12) == 0;) {
         uint64_t size = be64(c + 4), body = at + 12;
         if (size > end - body) size = end - body;      /* (a damaged size must not wrap round) */
         if (!memcmp(c, "PROP", 4)) {
             uint8_t t[4];
-            if (size < 4 || read_at(f, body, t, 4) || memcmp(t, "SND ", 4)) return -1;
+            if (size < 4 || file_read_at(f, body, t, 4) || memcmp(t, "SND ", 4)) return -1;
             for (uint64_t p = body + 4; p + 12 <= body + size && chunks++ < DFF_MAX_CHUNKS;) {
                 uint8_t s[12], v[4];
-                if (read_at(f, p, s, 12)) return -1;
+                if (file_read_at(f, p, s, 12)) return -1;
                 uint64_t sz = be64(s + 4);
                 if (sz > body + size - p - 12) sz = body + size - p - 12;
                 if (!memcmp(s, "FS  ", 4) && sz >= 4 && fread(v, 1, 4, f) == 4) in->rate = be32(v);
@@ -400,7 +400,7 @@ static int probe_dff(FILE *f, dsd_info_t *in, const uint8_t *h)
         } else if (!memcmp(c, "DIIN", 4)) {
             for (uint64_t p = body; p + 12 <= body + size && chunks++ < DFF_MAX_CHUNKS;) {
                 uint8_t s[12];
-                if (read_at(f, p, s, 12)) break;
+                if (file_read_at(f, p, s, 12)) break;
                 uint64_t sz = be64(s + 4);
                 if (sz > body + size - p - 12) sz = body + size - p - 12;
                 if (!memcmp(s, "DITI", 4)) dff_text(f, p + 12, sz, in->title, sizeof in->title);
@@ -421,7 +421,7 @@ int dsd_probe(FILE *f, dsd_info_t *in)
 {
     memset(in, 0, sizeof *in);
     uint8_t h[28];
-    if (read_at(f, 0, h, sizeof h)) return -1;
+    if (file_read_at(f, 0, h, sizeof h)) return -1;
     int r = !memcmp(h, "DSD ", 4) ? probe_dsf(f, in, h)
           : !memcmp(h, "FRM8", 4) && !memcmp(h + 12, "DSD ", 4) ? probe_dff(f, in, h) : -1;
     if (r || in->dst || fseeko(f, 0, SEEK_END)) return r;

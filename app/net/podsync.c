@@ -202,16 +202,7 @@ static int file_is(const char *path, size_t bytes)
 }
 
 /* The address in a show's cover.url ("": it has none) */
-static void marker_read(const char *path, char *out, size_t cap)
-{
-    out[0] = '\0';
-    FILE *f = fopen(path, "rbe");
-    if (!f) return;
-    size_t n = fread(out, 1, cap - 1, f);
-    fclose(f);
-    out[n] = '\0';
-    out[strcspn(out, "\r\n")] = '\0';
-}
+static void marker_read(const char *path, char *out, size_t cap) { file_first_line(path, out, cap); }
 
 /* The list's thumbnail from the cover already on the card (each block of
  * pixels averaged): a show subscribed to before there were thumbnails gets
@@ -636,6 +627,41 @@ static void sweep(void)
     if (d) closedir(d);
 }
 
+static int list_job(int kind);
+
+/* What the user asked for and is waiting to see (not a round of the feeds,
+ * nor the automatic downloads and their clean-up) */
+static int asked(const job_t *j)
+{
+    return list_job(j->kind) || j->kind == J_SEARCH || (j->kind == J_DOWNLOAD && j->by_hand);
+}
+
+/* The worker's niceness. Its own (the player's) for what the user waits to
+ * see and is soon done: a search, a show added, feeds read by hand. The
+ * lowest, as a scan's and the levelling's, for what takes minutes of the
+ * H2's one core: an episode's download, asked for or not (three episodes,
+ * 276 MB, took 125 s of it at the interface's own priority: the playing
+ * song's waveform, measured at the lowest, came after 48 s and not 5), and
+ * what nobody asked for: the automatic rounds of every feed and of the
+ * downloads to queue. (The worker's alone: only it reads and sets these
+ * two.) */
+#define BULK_NICE 19
+static int g_nice_own, g_nice_now;
+
+int podsync_test_nice(void) { return g_nice_now; }
+
+static int bulk(const job_t *j)
+{
+    return j->kind == J_DOWNLOAD || j->kind == J_AUTO || (j->kind == J_REFRESH && j->automatic);
+}
+
+static void worker_nice(int n)
+{
+    if (n == g_nice_now) return;
+    thread_nice(n);
+    g_nice_now = n;
+}
+
 /* (with P.mu held, and held again on return) j, out of the queue, is the
  * job under way until it's done */
 static void run_job(job_t *j)
@@ -644,20 +670,15 @@ static void run_job(job_t *j)
     flag_set(&P.abort, 0);
     P.pct = j->kind == J_DOWNLOAD ? 1 : 0;
     unsigned gen = P.search_gen;
+    /* (a job asked for runs between the shows of an automatic round, asked_first: the round's own again after it) */
+    int was = g_nice_now, low = bulk(j);
     pthread_mutex_unlock(&P.mu);
+    worker_nice(low && g_nice_own < BULK_NICE ? BULK_NICE : g_nice_own);
     run(j, gen);
+    worker_nice(was);
     pthread_mutex_lock(&P.mu);
     P.cur = NULL;
     free(j);
-}
-
-static int list_job(int kind);
-
-/* What the user asked for and is waiting to see (not a round of the feeds,
- * nor the automatic downloads and their clean-up) */
-static int asked(const job_t *j)
-{
-    return list_job(j->kind) || j->kind == J_SEARCH || (j->kind == J_DOWNLOAD && j->by_hand);
 }
 
 /* Between the shows of an automatic round (round: its job): what the user
@@ -690,6 +711,7 @@ static void asked_first(job_t *round)
 static void *worker(void *arg)
 {
     (void)arg;
+    g_nice_own = g_nice_now = thread_nice_now();
     sweep();
     pthread_mutex_lock(&P.mu);
     while (!flag_get(&P.stop)) {
@@ -802,24 +824,9 @@ void podsync_stop_ask(void)
 }
 
 /* (with P.mu held) Wait for the worker to end, ms at most (under 0: as long
- * as it takes): 1 it has, 0 not yet. In steps of 100 ms counted on the clock
- * that only goes forward: a condition's wait goes by the wall clock, which
- * is set days ahead (or back) when the network first gives the time. */
-static int wait_done(int ms)
-{
-    int64_t until = clock_ms() + ms;
-    while (!P.done) {
-        if (ms < 0) { pthread_cond_wait(&P.done_cv, &P.mu); continue; }
-        int64_t rest = until - clock_ms();
-        if (rest <= 0) break;
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += (rest < 100 ? (long)rest : 100) * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-        pthread_cond_timedwait(&P.done_cv, &P.mu, &ts);
-    }
-    return P.done;
-}
+ * as it takes): 1 it has, 0 not yet. (In steps counted on the clock that
+ * only goes forward: cond_wait_flag, core/thread.h.) */
+static int wait_done(int ms) { return cond_wait_flag(&P.done_cv, &P.mu, &P.done, ms); }
 
 int podsync_stop_wait(int ms)
 {
@@ -883,6 +890,26 @@ static int refresh(const char *url, int automatic)
 }
 
 int podsync_refresh(const char *url) { return refresh(url ? url : "", 0); }
+
+/* A show's downloads given up (under the lock): those waiting taken off the
+ * list, the one under way told to stop. key: only that episode's (NULL: all
+ * of the show's). */
+static void drop_downloads_locked(const char *id, const char *key)
+{
+    for (job_t **pp = &P.head; *pp;) {
+        job_t *q = *pp;
+        if (q->kind == J_DOWNLOAD && !strcmp(q->id, id) && (!key || !strcmp(q->ep.key, key))) {
+            *pp = q->next;
+            P.n_jobs--;
+            free(q);
+        } else {
+            pp = &q->next;
+        }
+    }
+    P.tail = NULL;
+    for (job_t *q = P.head; q; q = q->next) P.tail = q;
+    if (P.cur && P.cur->kind == J_DOWNLOAD && !strcmp(P.cur->id, id) && (!key || !strcmp(P.cur->ep.key, key))) flag_set(&P.abort, 1);
+}
 int podsync_refresh_auto(void) { return refresh("", 1); }
 
 int podsync_subscribe(const pod_show_t *s)
@@ -913,19 +940,7 @@ int podsync_unsubscribe(const char *url)
     j->kind = J_UNSUBSCRIBE;
     snprintf(j->url, sizeof j->url, "%s", url);
     pthread_mutex_lock(&P.mu);
-    for (job_t **pp = &P.head; *pp;) {
-        job_t *q = *pp;
-        if (q->kind == J_DOWNLOAD && !strcmp(q->id, id)) {
-            *pp = q->next;
-            P.n_jobs--;
-            free(q);
-        } else {
-            pp = &q->next;
-        }
-    }
-    P.tail = NULL;
-    for (job_t *q = P.head; q; q = q->next) P.tail = q;
-    if (P.cur && P.cur->kind == J_DOWNLOAD && !strcmp(P.cur->id, id)) flag_set(&P.abort, 1);
+    drop_downloads_locked(id, NULL);
     int r = enqueue_first_locked(j);
     pthread_mutex_unlock(&P.mu);
     if (r) free(j);
@@ -997,19 +1012,7 @@ int podsync_download(const char *id, const pod_episode_t *e)
 void podsync_cancel_download(const char *id, const char *key)
 {
     pthread_mutex_lock(&P.mu);
-    for (job_t **pp = &P.head; *pp;) {
-        job_t *q = *pp;
-        if (q->kind == J_DOWNLOAD && !strcmp(q->id, id) && !strcmp(q->ep.key, key)) {
-            *pp = q->next;
-            P.n_jobs--;
-            free(q);
-        } else {
-            pp = &q->next;
-        }
-    }
-    P.tail = NULL;
-    for (job_t *q = P.head; q; q = q->next) P.tail = q;
-    if (P.cur && P.cur->kind == J_DOWNLOAD && !strcmp(P.cur->id, id) && !strcmp(P.cur->ep.key, key)) flag_set(&P.abort, 1);
+    drop_downloads_locked(id, key);
     pthread_mutex_unlock(&P.mu);
 }
 

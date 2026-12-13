@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Additional terms under GPLv3 section 7: see LICENSE. */
 #include "audio/ff_util.h"
+#include "core/mem.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -22,13 +23,7 @@ void ff_quiet(void)
 
 long ff_mem_guard(void)
 {
-    FILE *f = fopen("/proc/meminfo", "re");
-    if (!f) return 0;
-    long kb = -1;
-    char line[128];
-    while (kb < 0 && fgets(line, sizeof line, f))
-        if (sscanf(line, "MemAvailable: %ld kB", &kb) != 1) kb = -1;
-    fclose(f);
+    long kb = mem_available_kb();
     if (kb < 0) return 0;
     long long cap = (long long)kb * 1024 - FF_MEM_RESERVE;
     if (cap < FF_MEM_FLOOR) cap = FF_MEM_FLOOR;

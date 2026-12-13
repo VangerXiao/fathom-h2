@@ -8,6 +8,9 @@ struct covers *g_cov;
 static unsigned char *g_tiny;   /* the covers' previews (library_tiny_load: mapped), kept until covers change */
 static size_t g_tiny_len;
 
+static void rd_forget(void);
+static void rd_tiny_want(void);
+
 static uint16_t *cov_slot(int j) { return (uint16_t *)(void *)(g_cov->slot + (size_t)j * g_cov->slot_bytes); }
 
 /* The pictures in lists have the theme's corners: rounded (COVER_RADIUS, with
@@ -443,7 +446,7 @@ void rd_request_grid(int64_t id, int e)
 }
 
 /* Covers asked for before now let go (a reset, the covers' memory given back) */
-void rd_forget(void)
+static void rd_forget(void)
 {
     pthread_mutex_lock(&g_rd.m);
     g_rd.gen++;
@@ -458,7 +461,7 @@ static int g_rd_applied;   /* (tests: covers the reader brought to rows) */
 int ui_test_covers_read(void) { return g_rd_applied; }
 
 /* The previews' file asked of the reader (a list with covers shown, or its covers changed) */
-void rd_tiny_want(void)
+static void rd_tiny_want(void)
 {
     pthread_mutex_lock(&g_rd.m);
     if (!g_rd.stop) { g_rd.tiny_want = 1; pthread_cond_signal(&g_rd.c); }
@@ -550,6 +553,7 @@ void slot_cover_show(int j, int64_t id, const uint16_t *px, int cover)
     int cs = S.cov_size;
     if (px && cs == g_cov->e) memcpy(to, px, sizeof(uint16_t) * cs * cs);
     else if (px) lay_scale_565(px, g_cov->e, to, cs);   /* (a lower row's: shrunk to it) */
+    if (px) cover_ink(to, cs, cs, 1);                   /* (a theme's [covers] style = dither) */
     else if (cover) {
         uint16_t c = rgb565_of(T()->surface);
         for (int k = 0; k < cs * cs; k++) to[k] = c;
@@ -584,6 +588,7 @@ int cover_preview(int64_t id, uint16_t *to, int cs)
             to[y * cs + x] = (uint16_t)(ch[0] << 11 | ch[1] << 5 | ch[2]);
         }
     }
+    cover_ink(to, cs, cs, 1);
     g_previews_drawn++;
     return 1;
 }

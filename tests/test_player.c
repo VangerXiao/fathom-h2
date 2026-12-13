@@ -1370,6 +1370,40 @@ static void test_radio_net(player_t *p, const char *music)
         if (SEQ(a) != 7 + 1) fprintf(stderr, "a station that had played: %d connections and the giving up\n", SEQ(a) - 1);
     }
 
+    /* A list longer than RADIO_MAX: the station asked for is the one that's
+     * on wherever it is in the list, with its neighbours for Next and
+     * Previous. (One past the 64th connected nothing: the list was cut to its
+     * first 64 and the index of the station before stayed, past the list's
+     * end if that one had been further on.) */
+    {
+        enum { MANY = 200 };
+        static radio_station_t many[MANY];
+        for (int k = 0; k < MANY; k++) {
+            snprintf(many[k].name, sizeof many[k].name, "S%d", k);
+            snprintf(many[k].url, sizeof many[k].url, "nothing://127.0.0.1/s%d", k);
+        }
+        player_radio_play(p, many, MANY, 10);           /* among the first 64: those, as before */
+        player_now(p, &n);
+        CHECK(n.radio && n.count == RADIO_MAX && n.index == 10 && !strcmp(player_radio_station(p)->name, "S10"));
+        a = player_seq(p);
+        player_radio_play(p, many, MANY, 150);          /* past them: the 64 round it */
+        player_now(p, &n);
+        CHECK(n.radio && n.count == RADIO_MAX && n.index == RADIO_MAX / 2 && n.playing && SEQ(a) > 0);
+        CHECK(!strcmp(player_radio_station(p)->name, "S150"));
+        player_next(p);
+        CHECK(!strcmp(player_radio_station(p)->name, "S151"));
+        player_prev(p);
+        player_prev(p);
+        CHECK(!strcmp(player_radio_station(p)->name, "S149"));
+        player_radio_play(p, many, MANY, MANY - 1);     /* the last: the last 64, it at their end */
+        player_now(p, &n);
+        CHECK(n.count == RADIO_MAX && n.index == RADIO_MAX - 1 && !strcmp(player_radio_station(p)->name, "S199"));
+        player_prev(p);
+        CHECK(!strcmp(player_radio_station(p)->name, "S198"));
+        player_radio_play(p, many, MANY, MANY);         /* none: nothing changes */
+        CHECK(!strcmp(player_radio_station(p)->name, "S198"));
+    }
+
     player_radio_test_pace(1);
     #undef SEQ
 }
@@ -1579,8 +1613,101 @@ static void test_queue_shuffle(const char *dir)
     library_close(lib);
 }
 
+/* The whole play order (the Queue's rows): the songs before the one playing stay in it, the
+ * one playing has its place, and any of them can be played from there, one heard already too;
+ * after going back, the songs after it are to come again. The queue's own functions count
+ * from the song after the one playing. */
+static void test_order(const char *dir)
+{
+    char music[300], db[300], art[300];
+    snprintf(music, sizeof music, "%s/music", dir);
+    snprintf(db, sizeof db, "%s/order.db", dir);
+    snprintf(art, sizeof art, "%s/order-art", dir);
+    library_t *lib = library_open(db, art);
+    CHECK(lib && library_scan(lib, music, NULL, NULL) == N);
+    lib_list_t tr;
+    CHECK(library_list(lib, LIB_SONGS, 0, &tr) == N);
+    const int64_t *t = tr.ids;
+    out_null_stats_t ns;
+    audio_output_t out;
+    out_null_create(&out, &ns);
+    engine_t *eng = engine_new(&out);
+    player_t *p = player_new(lib, eng);
+    player_now_t now;
+
+    CHECK(player_order_len(p) == 0 && player_order_pos(p) == -1 && player_order_at(p, 0) == -1);   /* nothing cued */
+    player_order_jump(p, 0);                                                                   /* (and nothing to go to) */
+    CHECK(player_order_len(p) == 0);
+
+    player_play(p, t, N, 2);
+    player_pause(p, 1);
+    CHECK(player_order_len(p) == N && player_order_pos(p) == 2 && player_queue_len(p) == N - 3);
+    for (int i = 0; i < N; i++) CHECK(player_order_at(p, i) == t[i]);
+    CHECK(player_order_at(p, -1) == -1 && player_order_at(p, N) == -1);
+    CHECK(player_queue_at(p, 0) == player_order_at(p, player_order_pos(p) + 1));
+
+    player_order_jump(p, 4);                                     /* one to come: as the queue's jump */
+    player_now(p, &now);
+    CHECK(player_order_pos(p) == 4 && now.track.id == t[4] && player_order_len(p) == N);
+    player_order_jump(p, 4);                                     /* the one playing: nothing done */
+    CHECK(player_order_pos(p) == 4);
+
+    player_order_jump(p, 1);                                     /* one heard already: back to it, */
+    player_now(p, &now);
+    CHECK(player_order_pos(p) == 1 && now.track.id == t[1]);
+    CHECK(player_order_len(p) == N && player_queue_len(p) == N - 2 && player_queue_at(p, 0) == t[2]);   /* ...the rest to come again */
+    for (int i = 0; i < N; i++) CHECK(player_order_at(p, i) == t[i]);                                 /* (the order as it was) */
+
+    player_order_jump(p, -1);                                    /* no such place: nothing done */
+    player_order_jump(p, N);
+    CHECK(player_order_pos(p) == 1);
+
+    /* a song taken out of what is to come, and one moved: the order's places after the one playing */
+    player_queue_remove(p, 0);
+    CHECK(player_order_len(p) == N - 1 && player_order_at(p, 2) == t[3] && player_order_at(p, 0) == t[0]);
+    player_queue_move(p, 0, +1);
+    CHECK(player_order_at(p, 2) == t[4] && player_order_at(p, 3) == t[3]);
+
+    /* Next from the first, then the queue cleared: the one playing alone, at place 0 */
+    player_order_jump(p, 0);
+    player_next(p);
+    CHECK(player_order_pos(p) == 1);
+    player_queue_clear(p);
+    CHECK(player_order_len(p) == 1 && player_order_pos(p) == 0 && player_order_at(p, 0) == t[1]);
+
+    player_free(p);
+    engine_free(eng);
+    library_list_free(&tr);
+    library_close(lib);
+}
+
+/* The sleep timer's length, a step of the wheel on: every 5 minutes from off to 2 hours */
+static void test_sleep_step(void)
+{
+    const int ALB = PLAYER_SLEEP_END_ALBUM;
+    CHECK(player_sleep_step(0, 1, 1) == 5 && player_sleep_step(5, 1, 1) == 10 && player_sleep_step(115, 1, 1) == 120);
+    CHECK(player_sleep_step(120, -1, 1) == 115 && player_sleep_step(10, -1, 1) == 5 && player_sleep_step(5, -1, 1) == 0);
+    /* it stops at both ends */
+    CHECK(player_sleep_step(0, -1, 1) == 0 && player_sleep_step(120, 1, 0) == 120);
+    /* past 2 hours, the end of the album, when what plays has one (not the radio, not a podcast) */
+    CHECK(player_sleep_step(120, 1, 1) == ALB && player_sleep_step(ALB, 1, 1) == ALB);
+    CHECK(player_sleep_step(ALB, -1, 1) == 120 && player_sleep_step(ALB, -1, 0) == 120 && player_sleep_step(ALB, 1, 0) == 120);
+    /* a timer part-way (its minutes left): to the next multiple of 5, either way */
+    CHECK(player_sleep_step(37, 1, 1) == 40 && player_sleep_step(37, -1, 1) == 35);
+    CHECK(player_sleep_step(1, -1, 1) == 0 && player_sleep_step(119, 1, 1) == 120);
+    /* no step, and lengths no step gives (a longer one from elsewhere) */
+    CHECK(player_sleep_step(45, 0, 1) == 45 && player_sleep_step(300, -1, 1) == 120 && player_sleep_step(300, 1, 0) == 120);
+    /* walked: 24 steps up from off reach 2 hours, 24 back reach off */
+    int m = 0, n = 0;
+    while (m != 120 && n < 100) { m = player_sleep_step(m, 1, 0); n++; }
+    CHECK(n == 24);
+    for (n = 0; m != 0 && n < 100; n++) m = player_sleep_step(m, -1, 0);
+    CHECK(n == 24);
+}
+
 int main(void)
 {
+    test_sleep_step();
     char dir[200];
     t_mkdtemp(dir, sizeof dir, "fathom-test-player");
     char path[256], music[300];
@@ -1605,6 +1732,7 @@ int main(void)
     test_warm_next(dir);
     test_rebuilt_library(dir);
     test_queue_shuffle(dir);
+    test_order(dir);
     char db[300], art[300], queue[300];
     snprintf(db, sizeof db, "%s/lib.db", dir);
     snprintf(art, sizeof art, "%s/art", dir);

@@ -234,7 +234,7 @@ int open_context(void)
         S.ctx_track = S.now.track.id;
     } else if (l->kind == L_QUEUE && l->sel < list_count(l)) {
         S.ctx_qidx = l->sel;
-        S.ctx_track = player_queue_at(S.player, l->sel);
+        S.ctx_track = player_order_at(S.player, l->sel);
     } else if (is_track_list(l->kind) && l->sel < l->items.n) {
         S.ctx_track = l->items.ids[l->sel];
         if (l->kind == L_PLAYLIST_TRACKS && library_playlist_writable(S.lib, l->parent)) S.ctx_plpos = l->sel;
@@ -291,7 +291,12 @@ int open_context(void)
         S.ctx_artist = t.artist_id;
         snprintf(title, sizeof title, "%.127s", t.title);
         if (S.ctx_qidx >= 0) {
-            CTX_ADD(CTX_Q_PLAY); CTX_ADD(CTX_Q_MOVE); CTX_ADD(CTX_Q_REMOVE); CTX_ADD(CTX_Q_CLEAR);
+            /* a song to come: played now, moved, taken out; one heard already: played again
+             * (its place is past); the one playing: neither */
+            int next0 = queue_first_next();
+            if (S.ctx_qidx != next0 - 1) CTX_ADD(CTX_Q_PLAY);
+            if (S.ctx_qidx >= next0) { CTX_ADD(CTX_Q_MOVE); CTX_ADD(CTX_Q_REMOVE); }
+            CTX_ADD(CTX_Q_CLEAR);
         } else if (on_np) {
             CTX_ADD(CTX_SHOW_QUEUE);
             CTX_ADD(CTX_LYRICS);                    /* (near the top here: the song is playing) */
@@ -324,25 +329,68 @@ int open_context(void)
     return 0;
 }
 
+/* The Queue's rows are the player's whole play order: the songs heard already
+ * (greyed), the one playing, those to come. The row of the first to come (the
+ * one playing is the row before it; nothing cued: 0). */
+int queue_first_next(void) { return S.player ? player_order_pos(S.player) + 1 : 0; }
+
+/* The Queue opened: on the song playing, as its first row (what was heard
+ * before it is above, a turn of the wheel away) */
+void queue_opened(level_t *l)
+{
+    int at = queue_first_next() - 1;
+    S.q_seen = at;
+    if (at > 0) l->sel = l->top = at;
+}
+
+/* The Queue while the song changes by itself: a selection left on the song
+ * playing goes on to the next with it, and the list too if that song was its
+ * first row (as it opened) */
+void queue_follow(level_t *l)
+{
+    if (l->kind != L_QUEUE) return;
+    int at = queue_first_next() - 1, was = S.q_seen;
+    S.q_seen = at;
+    if (S.moving || at < 0 || was < 0 || at == was || l->sel != was) return;
+    if (l->top == was) l->top = at;
+    l->sel = at;
+}
+
+/* <Play> on a Queue row: its song played now (one heard already too; the one
+ * playing stays as it is), Now Playing shown, and the Queue left on that song
+ * as its first row */
+void queue_play_row(level_t *l, int row)
+{
+    if (!S.player) return;
+    player_order_jump(S.player, row);
+    S.now_playing_view = 1;
+    int at = queue_first_next() - 1;
+    if (l->kind == L_QUEUE && at >= 0) l->sel = l->top = S.q_seen = at;
+}
+
 /* The queue's row a song is on now, looked for from the row it was on: the
- * rows move up when the song changes, and a menu opened on a row, or a move
- * begun there, is for the song (-1: no longer queued). */
+ * order changes under a menu opened on a row or a move begun there (a song
+ * taken out above it, a shuffle's new order), and they are for the song
+ * (-1: no longer in the queue). */
 static int queue_row_of(int64_t track, int was)
 {
-    int n = S.player ? player_queue_len(S.player) : 0;
-    if (was >= 0 && was < n && player_queue_at(S.player, was) == track) return was;
+    int n = S.player ? player_order_len(S.player) : 0;
+    if (was >= 0 && was < n && player_order_at(S.player, was) == track) return was;
     for (int i = (was < n ? was : n) - 1; i >= 0; i--)        /* (moved up: the nearest above first) */
-        if (player_queue_at(S.player, i) == track) return i;
+        if (player_order_at(S.player, i) == track) return i;
     for (int i = was + 1; i < n; i++)
-        if (player_queue_at(S.player, i) == track) return i;
+        if (player_order_at(S.player, i) == track) return i;
     return -1;
 }
 
 /* A queue's menu acted on: the row of its song now, which the Queue's
- * selection goes to; -1, and said, when the song has left the queue. */
-static int queue_ctx_row(int64_t track, int was)
+ * selection goes to; -1, and said, when the song has left the queue, or, for
+ * what only a song to come can have done to it (to_come: moved, taken out),
+ * when it is no longer one. */
+static int queue_ctx_row(int64_t track, int was, int to_come)
 {
     int at = queue_row_of(track, was);
+    if (to_come && at < queue_first_next()) at = -1;
     level_t *l = &S.stack[S.depth - 1];
     if (at < 0) ui_toast("No longer in the queue", 1500);
     else if (l->kind == L_QUEUE) l->sel = at;
@@ -350,12 +398,12 @@ static int queue_ctx_row(int64_t track, int was)
 }
 
 /* Moving a queued song with the wheel: the selection stays on it when the
- * song playing changes (the move ends if it's the one that started). */
+ * order changes (the move ends if it's the one that started playing). */
 void queue_move_follow(level_t *l)
 {
     if (!S.moving || l->kind != L_QUEUE) return;
     int at = queue_row_of(S.move_track, l->sel);
-    if (at < 0) S.moving = 0;
+    if (at < queue_first_next()) S.moving = 0;
     else l->sel = at;
 }
 
@@ -475,17 +523,17 @@ void run_context(ctx_action_t a)
         break;
     case CTX_Q_PLAY:
         pop_level(1);
-        if (S.player && (qidx = queue_ctx_row(track, qidx)) >= 0) { player_queue_jump(S.player, qidx); S.now_playing_view = 1; }
+        if (S.player && (qidx = queue_ctx_row(track, qidx, 0)) >= 0) queue_play_row(&S.stack[S.depth - 1], qidx);
         break;
     case CTX_Q_MOVE:
         pop_level(1);
-        if (queue_ctx_row(track, qidx) < 0) break;
+        if (queue_ctx_row(track, qidx, 1) < 0) break;
         S.moving = 1;
         S.move_track = track;
         break;
     case CTX_Q_REMOVE:
         pop_level(1);
-        if (S.player && (qidx = queue_ctx_row(track, qidx)) >= 0) player_queue_remove(S.player, qidx);
+        if (S.player && (qidx = queue_ctx_row(track, qidx, 1)) >= 0) player_queue_remove(S.player, qidx - queue_first_next());
         break;
     case CTX_Q_CLEAR:
         if (!press_twice(&S.clear_armed, "Press again to clear the queue")) break;
@@ -642,14 +690,10 @@ void run_context(ctx_action_t a)
         break;
     }
     case CTX_PL_RENAME:
-        S.rename_theme = 0;
-        S.rename_eq = 0;
         S.rename_id = S.ctx_playlist;
         pop_level(1);                              /* (a level free again: the push below has room) */
         rename_load(S.rename_id);
-        S.entry_back = 0;                          /* (the cursor at the end, wherever the last typing left it) */
-        S.entry_ch = 0;
-        push_ui(L_RENAME, "Rename playlist", 0);
+        rename_open("Rename playlist", NULL, 0, 0);
         break;
     case CTX_PL_DELETE: {
         if (!press_twice(&S.delete_armed, "Press again to delete the playlist")) break;

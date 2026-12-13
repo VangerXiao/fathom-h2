@@ -25,9 +25,10 @@ typedef struct {
                              * tags_set_exact_mp3_length(0)): far off for VBR */
     int      has_picture;   /* embedded front cover present */
     int      has_cuesheet;  /* a CUE sheet in a tag (FLAC's CUESHEET, APEv2's Cuesheet): tags_cuesheet() */
-    int      compilation;   /* marked part of a compilation (ID3's TCMP, MP4's cpil, COMPILATION=1): then
-                             * with no album artist of its own, or its own artist's name there, its album
-                             * artist is "Various Artists" (tags_read), and the album stays one */
+    int      compilation;   /* marked part of a compilation (ID3's TCMP, MP4's cpil, COMPILATION=1). The
+                             * album artist stays as tagged: the scan keeps the flag with the song
+                             * (tracks.comp) and makes such songs one "Various Artists" album only
+                             * where the album has two artists at least (comp_merge) */
 
     /* ReplayGain (dB, referred to -18 LUFS; peaks 0..1 of full scale), when
      * tagged: REPLAYGAIN_* (FLAC, MP3 TXXX) or R128_* (moved to -18 LUFS). */

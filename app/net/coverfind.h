@@ -58,7 +58,6 @@ void cf_apple_url(const cf_album_t *a, char *out, size_t cap);
  * -1 if it isn't an answer at all. */
 int  cf_parse_mb(const char *json, size_t len, const cf_album_t *a, cf_match_t *out, int max);
 int  cf_parse_apple(const char *json, size_t len, const cf_album_t *a, cf_match_t *out, int max);
-void cf_rate(const cf_album_t *a, cf_match_t *m);
 /* The one sure match to keep without asking: its index, or -1 (none, or more
  * than one album would fit: Weezer has seven called "Weezer"; a self-titled
  * album without a year isn't taken either). */

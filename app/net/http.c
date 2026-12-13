@@ -5,6 +5,7 @@
 #include "core/thread.h"
 #include "net/netclock.h"
 #include "net/dnscache.h"
+#include "net/neturl.h"
 #include "core/fsafe.h"
 #include "core/clock.h"
 
@@ -50,28 +51,22 @@ int http_downgraded(const char *asked, const char *got)
     return is_https(asked) && got && *got && !is_https(got);
 }
 
-void http_host(const char *url, char *out, size_t cap)
+void http_host(const char *url, char *out, size_t cap) { net_url_host(url, out, cap); }
+
+/* An address in a log line: its host only, as http_log_failed's (the path and the
+ * query can say what is played or looked for: a lyrics search holds artist and title) */
+#define LOG_HOST_MAX 128
+static const char *log_host(const char *url, char out[LOG_HOST_MAX])
 {
-    if (!cap) return;
-    out[0] = '\0';
-    if (!url) return;
-    const char *p = strstr(url, "://");
-    p = p ? p + 3 : url;
-    size_t n = strcspn(p, "/?#");                    /* the authority: [login@]host[:port] */
-    for (size_t i = 0; i < n; i++) if (p[i] == '@') { p += i + 1; n -= i + 1; i = (size_t)-1; }
-    size_t h = 0;
-    if (n && p[0] == '[') { while (h < n && p[h] != ']') h++; if (h < n) h++; }   /* ("[::1]:8080") */
-    else while (h < n && p[h] != ':') h++;
-    if (h >= cap) h = cap - 1;
-    for (size_t i = 0; i < h; i++) out[i] = (char)(p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i]);
-    out[h] = '\0';
+    http_host(url, out, LOG_HOST_MAX);
+    if (!out[0]) snprintf(out, LOG_HOST_MAX, "?");
+    return out;
 }
 
 void http_log_failed(const char *url, const char *why)
 {
-    char host[128];
-    http_host(url, host, sizeof host);
-    fprintf(stderr, "http: %s: request failed (%s)\n", host[0] ? host : "?", why && *why ? why : "no reason given");
+    char host[LOG_HOST_MAX];
+    fprintf(stderr, "http: %s: request failed (%s)\n", log_host(url, host), why && *why ? why : "no reason given");
 }
 
 int http_too_slow(http_slow_t *w, uint64_t done, int64_t now_ms)
@@ -162,7 +157,8 @@ static AVIOContext *open_url(const char *url, const watch_t *w, int *gone, int f
     uint8_t *loc = NULL;
     if (public && av_opt_get(pb, "location", AV_OPT_SEARCH_CHILDREN, &loc) >= 0 &&
         http_downgraded(url, (const char *)loc)) {
-        fprintf(stderr, "http: %s: refused, sent on to plain http (%s)\n", url, (const char *)loc);
+        char host[LOG_HOST_MAX], to[LOG_HOST_MAX];
+        fprintf(stderr, "http: %s: refused, sent on to plain http (%s)\n", log_host(url, host), log_host((const char *)loc, to));
         av_free(loc);
         avio_closep(&pb);
         if (gone) *gone = 1;
@@ -199,7 +195,8 @@ static long fetch(const char *url, char *buf, size_t cap, const volatile int *ab
     int late = failed && clock_ms() >= w.until_ms;
     avio_closep(&pb);
     buf[n] = '\0';
-    if (late) fprintf(stderr, "http: %s: given up after %d s\n", url, HTTP_GET_MS / 1000);
+    char host[LOG_HOST_MAX];
+    if (late) fprintf(stderr, "http: %s: given up after %d s\n", log_host(url, host), HTTP_GET_MS / 1000);
     return http_get_result(n, total, cut, failed, late || flag_get(abort));
 }
 
@@ -375,7 +372,8 @@ long http_get_retry(const char *url, char *buf, size_t cap, const volatile int *
     for (int i = 0; i < 3; i++) {
         n = (g_get_once ? g_get_once : http_get)(url, buf, cap, abort);
         if (n != -1 || i == 2 || wait_or_abort(g_wait_ms[i], abort)) break;
-        fprintf(stderr, "http: %s: trying again\n", url);
+        char host[LOG_HOST_MAX];
+        fprintf(stderr, "http: %s: trying again\n", log_host(url, host));
     }
     return n;
 }
@@ -394,7 +392,8 @@ int64_t http_download_retry_cap(const char *url, const char *path, uint64_t most
         n = g_download_once ? g_download_once(url, path, progress, ctx, abort)   /* (the tests' try: no cap) */
                             : http_download_cap(url, path, most, progress, ctx, abort);
         if (n != -1 || i == 2 || wait_or_abort(g_wait_ms[i], abort)) break;
-        fprintf(stderr, "http: %s: trying again\n", url);
+        char host[LOG_HOST_MAX];
+        fprintf(stderr, "http: %s: trying again\n", log_host(url, host));
     }
     return n;
 }
