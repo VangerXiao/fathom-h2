@@ -14,6 +14,10 @@
 #   fathom-bt paired                      paired devices: ADDR|NAME|ICON|CONNECTED
 #   fathom-bt pair ADDR                   pair, trust and connect
 #   fathom-bt connect ADDR | disconnect ADDR | forget ADDR
+#                                         (connect and pair exit 4 when the headphones
+#                                         answer that they no longer hold this H2's
+#                                         pairing: only forgetting them here and pairing
+#                                         again brings them back)
 #   fathom-bt pcm                         the connected device's playback PCM (D-Bus path)
 #   fathom-bt codec                       the connected device's codec (SBC, AAC)
 #
@@ -26,6 +30,7 @@ STATE=/mnt/sd/fathom/bluetooth-pairings.tar
 RUN=/var/run/fathom-bt
 SETTINGS=/mnt/sd/fathom/settings.ini
 HCI=/sys/class/bluetooth/hci0
+BTLOG=/tmp/bluetoothd.log
 nl='
 '
 # (a value in quotes, as the player saves one that starts or ends with a space: without them)
@@ -40,6 +45,25 @@ export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/run/dbus/system_bus_socket
 ctl() { timeout -s KILL $(( ${T:-25} + 10 )) $BT/usr/bin/bluetoothctl ${T:+--timeout $T} "$@" 2>/dev/null; }
 say() { echo "bt: $1" >&2; }
 running() { [ -f $RUN/bluetoothd.pid ] && kill -0 "$(cat $RUN/bluetoothd.pid)" 2>/dev/null; }
+# Connect to $1. 0: connected. 4: the headphones answered that they hold no key
+# for this H2: they have forgotten the pairing (their list was full, or they were
+# reset) while the H2 still has it, so every try ends the same way, with their
+# connected and disconnected sounds one after the other (the owner's earbuds,
+# 2026-12-13). 1: anything else (off, out of reach, busy).
+# How it is known: the chip's error 0x06, "PIN or key missing", is EBADE to
+# BlueZ. Its reply names it ("br-connection-key-missing") when the audio
+# connection is the last thing it tried, and its log has it every time, as the
+# error's number alone: 50 on the H2 (MIPS), for which musl has no words
+# ("connect to ADDR: No error information (50)"). Both are looked at; the log,
+# only what this try added to it.
+connect_to() {
+    n=0; [ -f $BTLOG ] && n=$(wc -l < $BTLOG)
+    out=$(ctl connect "$1")
+    case "$out" in *"Connection successful"*) return 0 ;; esac
+    case "$out" in *key-missing*) return 4 ;; esac
+    tail -n +$(( ${n:-0} + 1 )) $BTLOG 2>/dev/null | grep -i "connect to $1: .*(50)\$" > /dev/null && return 4
+    return 1
+}
 # pid $1 is running, and is $2 (a pid kept in a file is only believed when the
 # process is what it should be: numbers get used again)
 is_proc() {
@@ -208,7 +232,7 @@ start)
     # nor the LE services (GATT battery, device info, ...: the link is BR/EDR only)
     $BT/usr/libexec/bluetooth/bluetoothd -n -f /etc/fathom/bluetooth.conf \
         -P sap,input,hog,network,midi,neard,wiimote,bap,bass,vcp,mcp,ccp,csip,micp,tmap,gmap,asha,battery,deviceinfo,gap,scanparam,sixaxis,health,admin \
-        >> /tmp/bluetoothd.log 2>&1 &
+        >> $BTLOG 2>&1 &
     echo $! > $RUN/bluetoothd.pid
     # Until bluetoothd has its controller: that is once the chip's firmware
     # patch has loaded (fathom-bluetooth no longer waits 2 s for it; four more
@@ -328,11 +352,15 @@ pair)
     ctl trust "$2" > /dev/null
     rm -f $UNREAD                                      # (a pairing made: saved from here on)
     save
-    ctl connect "$2" | grep -q "Connection successful" || { say "paired, not connected"; exit 2; }
+    connect_to "$2"; rc=$?
+    [ $rc = 4 ] && { say "the headphones have forgotten this player"; exit 4; }
+    [ $rc = 0 ] || { say "paired, not connected"; exit 2; }
     ;;
 connect)
     running && [ -n "$2" ] || exit 1
-    ctl connect "$2" | grep -q "Connection successful"
+    connect_to "$2"; rc=$?
+    [ $rc = 4 ] && say "the headphones have forgotten this player"
+    exit $rc
     ;;
 disconnect)
     running && [ -n "$2" ] || exit 1

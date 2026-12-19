@@ -130,6 +130,17 @@ static struct {
 
 static void changed_locked(void) { W.seq++; }
 
+/* Turning Wi-Fi off or on has been asked and the worker hasn't come to it
+ * yet: what's said meanwhile. The worker may be in the middle of a search (4
+ * s and more) or of asking the status (programs from the card, seconds when
+ * the player is busy): the switch went on saying "On" for that long after
+ * the press, as if it hadn't been taken, and then said "Stopping" (the
+ * owner, 2026-12-15: "The text should immediately turn to Stopping"). */
+static const char *soon_locked(void)
+{
+    return W.cmd == CMD_STOP ? "Stopping" : W.cmd == CMD_START ? "Starting" : "";
+}
+
 /* (the worker's own) a start's joining window: since and until (monotonic ms,
  * join_until 0 = none); a list of networks still to look for (scan_due), and
  * from when it may be (scan_at, 0: not yet: a join is under way) */
@@ -992,6 +1003,8 @@ static void *worker(void *arg)
         char ssid[33], pass[65];
         snprintf(ssid, sizeof ssid, "%s", W.cmd_ssid);
         snprintf(pass, sizeof pass, "%s", W.cmd_pass);
+        /* (said since the press, soon_locked: said on, with no moment between of whatever the worker was at) */
+        if (cmd == CMD_STOP || cmd == CMD_START) snprintf(W.busy, sizeof W.busy, "%s", soon_locked());
         W.cmd = CMD_NONE;
         memset(W.cmd_pass, 0, sizeof W.cmd_pass);
         pthread_mutex_unlock(&W.mu);
@@ -1094,6 +1107,7 @@ static void request(int cmd, const char *ssid, const char *pass)
     W.cmd = cmd;
     snprintf(W.cmd_ssid, sizeof W.cmd_ssid, "%s", ssid ? ssid : "");
     snprintf(W.cmd_pass, sizeof W.cmd_pass, "%s", pass ? pass : "");
+    if (cmd == CMD_STOP || cmd == CMD_START) changed_locked();   /* (what the switch says changes now: soon_locked) */
     pthread_cond_signal(&W.cv);
     pthread_mutex_unlock(&W.mu);
 }
@@ -1116,7 +1130,8 @@ int wifi_ui_state(char *busy, size_t cap, ui_wifi_status_t *st)
     int on = W.on;
     /* (the notes are only shown: they hold nothing up) */
     int signin = W.portal_ssid[0] && W.st.state == UI_WIFI_CONNECTED && !strcmp(W.portal_ssid, W.st.ssid);
-    snprintf(busy, cap, "%s", W.busy[0] ? W.busy : W.note[0] ? W.note : signin ? "Needs a sign-in" : "");
+    const char *soon = soon_locked();
+    snprintf(busy, cap, "%s", soon[0] ? soon : W.busy[0] ? W.busy : W.note[0] ? W.note : signin ? "Needs a sign-in" : "");
     if (st) *st = W.st;
     pthread_mutex_unlock(&W.mu);
     return on;
@@ -1134,7 +1149,8 @@ int wifi_ui_networks(ui_wifi_net_t *out, int max)
 void wifi_ui_do(int what, const char *ssid, const char *password)
 {
     pthread_mutex_lock(&W.mu);
-    int on = W.on, busy = W.busy[0] != '\0';
+    /* (busy: at something, or about to turn off or on, which is what the screen says then) */
+    int on = W.on, busy = W.busy[0] != '\0' || soon_locked()[0] != '\0';
     pthread_mutex_unlock(&W.mu);
     /* The list asked for while Wi-Fi is off or busy (Settings > Wi-Fi opened
      * before or during a start): remembered, and looked for when it can be */
@@ -1153,13 +1169,14 @@ void wifi_ui_do(int what, const char *ssid, const char *password)
          * up, and a driver put away while it starts can hang), so it is
          * stopped as soon as it has started. */
         pthread_mutex_lock(&W.mu);
-        int starting = !strcmp(W.busy, "Starting");
+        int starting = !strcmp(W.busy, "Starting") || W.cmd == CMD_START;
         if (starting && W.cmd == CMD_START) {
             W.cmd = CMD_NONE;
             W.busy[0] = '\0';
             changed_locked();
         } else if (starting) {
             W.cmd = CMD_STOP;
+            changed_locked();                    /* ("Stopping" from now: it will, once started) */
             pthread_cond_signal(&W.cv);
         }
         pthread_mutex_unlock(&W.mu);

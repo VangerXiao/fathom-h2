@@ -106,8 +106,22 @@ static int interrupted(void *ctx)
  * its connection goes partway. public: what's meant to stay public (http.h:
  * http_get_public), refused (*gone) once its redirects have taken it from
  * https to plain http. */
+typedef struct {
+    const char *body;       /* sent as a POST; NULL: a GET */
+    const char *type;       /* the body's Content-Type */
+    const char *headers;    /* more of the request's headers ("Name: value\r\n" each); NULL: none */
+} req_t;
+static AVIOContext *open_url_req(const char *url, const watch_t *w, int *gone, int file, int public, const req_t *req);
+static _Thread_local int t_open_err;                 /* (what the last open on this thread failed with: http_send's status) */
 static AVIOContext *open_url(const char *url, const watch_t *w, int *gone, int file, int public)
 {
+    return open_url_req(url, w, gone, file, public, NULL);
+}
+
+/* (req: a body to POST and headers of its own; NULL: a plain GET) */
+static AVIOContext *open_url_req(const char *url, const watch_t *w, int *gone, int file, int public, const req_t *req)
+{
+    const char *post = req ? req->body : NULL;
     const volatile int *abort = w->abort;
     AVIOContext *pb = NULL;
     AVIOInterruptCB icb = {interrupted, (void *)w};  /* (w: the caller's own, there until the fetch is closed) */
@@ -137,9 +151,22 @@ static AVIOContext *open_url(const char *url, const watch_t *w, int *gone, int f
      * (our patch 0004, no_downgrade), so https -> http -> https is caught
      * too; the look at where they ended, below, stays as a second guard */
     if (public) av_dict_set(&opt, "no_downgrade", "1", 0);
+    if (post) {
+        /* (FFmpeg's post_data is binary: given here in hex, as its options take it) */
+        size_t pn = strlen(post);
+        char *hex = av_malloc(pn * 2 + 1);   /* (the dictionary takes it: freed by FFmpeg) */
+        if (!hex) { av_dict_free(&opt); if (gone) *gone = 0; return NULL; }
+        for (size_t i = 0; i < pn; i++) snprintf(hex + 2 * i, 3, "%02x", (unsigned char)post[i]);
+        hex[pn * 2] = '\0';
+        av_dict_set(&opt, "method", "POST", 0);
+        av_dict_set(&opt, "content_type", req->type ? req->type : "application/x-www-form-urlencoded", 0);
+        av_dict_set(&opt, "post_data", hex, AV_DICT_DONT_STRDUP_VAL);
+    }
+    if (req && req->headers) av_dict_set(&opt, "headers", req->headers, 0);
     ff_tls_options(&opt);
     if (dnscache_abort) dnscache_abort(abort);       /* (its name's lookup: not waited on once this is set) */
     int r = avio_open2(&pb, url, AVIO_FLAG_READ, &icb, &opt);
+    t_open_err = r < 0 ? r : 0;
     if (dnscache_abort) dnscache_abort(NULL);
     av_dict_free(&opt);
     if (r < 0 && !flag_get(abort) && netclock_net_failed) netclock_net_failed(url);   /* (a clock days behind may be why: the time is asked for) */
@@ -168,13 +195,13 @@ static AVIOContext *open_url(const char *url, const watch_t *w, int *gone, int f
     return pb;
 }
 
-static long fetch(const char *url, char *buf, size_t cap, const volatile int *abort, int public)
+static long fetch_req(const char *url, const req_t *req, char *buf, size_t cap, const volatile int *abort, int public)
 {
     if (!buf || cap < 1) return -1;
     buf[0] = '\0';
     int gone = 0;
     watch_t w = {abort, clock_ms() + HTTP_GET_MS};   /* (the whole of it: the name, the connection, the body) */
-    AVIOContext *pb = open_url(url, &w, &gone, 0, public);
+    AVIOContext *pb = open_url_req(url, &w, &gone, 0, public, req);
     if (!pb) return gone ? -3 : -1;
     int64_t total = avio_size(pb);                   /* (its Content-Length; negative when it gave none) */
     size_t n = 0;
@@ -200,9 +227,29 @@ static long fetch(const char *url, char *buf, size_t cap, const volatile int *ab
     return http_get_result(n, total, cut, failed, late || flag_get(abort));
 }
 
+static long fetch(const char *url, char *buf, size_t cap, const volatile int *abort, int public)
+{
+    return fetch_req(url, NULL, buf, cap, abort, public);
+}
+
 long http_get(const char *url, char *buf, size_t cap, const volatile int *abort)
 {
     return fetch(url, buf, cap, abort, 0);
+}
+
+long http_send(const char *url, const char *headers, const char *type, const char *body, char *buf, size_t cap,
+               const volatile int *abort, int *status)
+{
+    t_open_err = 0;
+    req_t req = {body, type, headers};
+    long n = fetch_req(url, &req, buf, cap, abort, 0);
+    if (status) {
+        int e = t_open_err;
+        *status = n >= 0 || n == -2 ? 200 : e == AVERROR_HTTP_BAD_REQUEST ? 400 : e == AVERROR_HTTP_UNAUTHORIZED ? 401
+                : e == AVERROR_HTTP_FORBIDDEN ? 403 : e == AVERROR_HTTP_NOT_FOUND ? 404 : e == AVERROR_HTTP_OTHER_4XX ? 499
+                : e == AVERROR_HTTP_SERVER_ERROR ? 500 : 0;
+    }
+    return n;
 }
 
 long http_get_public(const char *url, char *buf, size_t cap, const volatile int *abort)
@@ -306,6 +353,12 @@ int64_t http_download_cap(const char *url, const char *path, uint64_t most, http
     return download(url, path, most, progress, ctx, abort, 0);
 }
 
+int64_t http_download_public_cap(const char *url, const char *path, uint64_t most, http_progress_fn progress,
+                                 void *ctx, const volatile int *abort)
+{
+    return download(url, path, most, progress, ctx, abort, 1);
+}
+
 #else   /* no FFmpeg (the desktop build): no network */
 
 long http_get(const char *url, char *buf, size_t cap, const volatile int *abort)
@@ -334,9 +387,26 @@ long http_get_public(const char *url, char *buf, size_t cap, const volatile int 
     return http_get(url, buf, cap, abort);
 }
 
+long http_send(const char *url, const char *headers, const char *type, const char *body, char *buf, size_t cap,
+               const volatile int *abort, int *status)
+{
+    (void)headers;
+    (void)type;
+    (void)body;
+    if (status) *status = 0;
+    return http_get(url, buf, cap, abort);
+}
+
 int64_t http_download_public(const char *url, const char *path, http_progress_fn progress, void *ctx,
                              const volatile int *abort)
 {
+    return http_download(url, path, progress, ctx, abort);
+}
+
+int64_t http_download_public_cap(const char *url, const char *path, uint64_t most, http_progress_fn progress,
+                                 void *ctx, const volatile int *abort)
+{
+    (void)most;
     return http_download(url, path, progress, ctx, abort);
 }
 

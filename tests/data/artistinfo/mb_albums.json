@@ -1,0 +1,50 @@
+{
+ "created": "2026-12-14T00:00:00.000Z",
+ "count": 2,
+ "offset": 0,
+ "release-groups": [
+  {
+   "id": "0f0f0f0f-0000-4000-8000-000000000001",
+   "score": 100,
+   "title": "Tide Tables",
+   "primary-type": "Album",
+   "artist-credit": [
+    {
+     "name": "Farol Quartet",
+     "artist": {
+      "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "name": "Farol Quartet",
+      "sort-name": "Farol Quartet",
+      "disambiguation": "choro group from Recife"
+     }
+    }
+   ]
+  },
+  {
+   "id": "0f0f0f0f-0000-4000-8000-000000000002",
+   "score": 96,
+   "title": "Night Ferry (Remastered 2019)",
+   "primary-type": "Album",
+   "artist-credit": [
+    {
+     "name": "Ana Brisa",
+     "joinphrase": " & ",
+     "artist": {
+      "id": "99999999-8888-4777-8666-555555555555",
+      "name": "Ana Brisa",
+      "sort-name": "Brisa, Ana"
+     }
+    },
+    {
+     "name": "The Farol 4tet",
+     "artist": {
+      "id": "11111111-2222-4333-8444-555555555555",
+      "name": "Farol Quartet",
+      "sort-name": "Farol Quartet",
+      "disambiguation": "jazz quartet from Lisbon"
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -519,6 +519,7 @@ library_t *library_open(const char *db_path, const char *art_dir)
     }
     search_register(lib);
     browse_register(lib);
+    scrobble_register(lib->db);                    /* (a play written on this connection: library_played) */
     /* how names sort: albums (without "the"), and songs (as titled) */
     static int strip_the = 1;
     sqlite3_create_function(lib->db, "sortkey", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, &strip_the, sql_sortkey, NULL, NULL);
@@ -542,6 +543,13 @@ library_t *library_open(const char *db_path, const char *art_dir)
     /* (16's index, if the upgrade couldn't build it, a card too full say: tried again at each
      * start until it's there; prep_row reads the table meanwhile) */
     sqlite3_exec(lib->db, TRACKS_ROW_SQL, NULL, NULL, NULL);
+    /* the plays waiting for ListenBrainz and Libre.fm (library_plays.c: scrobbling), at every
+     * open: no upgrade of its own, a table nobody had before */
+    sqlite3_exec(lib->db,
+        "CREATE TABLE IF NOT EXISTS scrobbles(id INTEGER PRIMARY KEY, at INTEGER, sure INTEGER, boot TEXT,"
+        " mono INTEGER, artist TEXT, title TEXT, album TEXT, album_artist TEXT, track INTEGER, duration INTEGER,"
+        " todo INTEGER NOT NULL);",
+        NULL, NULL, NULL);
     lib->row_album = prep(lib->db, "SELECT al.title, al.year, ar.name FROM albums al"
                                     " LEFT JOIN artists ar ON ar.id=al.artist_id WHERE al.id=?");
     lib->row_artist = prep(lib->db, "SELECT name, nalbums FROM artists WHERE id=?");

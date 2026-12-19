@@ -67,10 +67,13 @@
 #include "audio/output.h"
 #include "library/cue.h"
 #include "library/library.h"
+#include "net/netclock.h"
 #include "net/radiodir.h"
 #include "net/podcast.h"
 #include "net/podsync.h"
 #include "net/coverfind.h"
+#include "net/artistinfo.h"
+#include "net/scrobble.h"
 #include "net/lyricfind.h"
 #include "net/radioicon.h"
 #include "audio/crossfeed.h"
@@ -259,6 +262,75 @@ static long sim_cf_fetch(const char *url, char *buf, size_t cap, const volatile 
         "\"artist-credit\":[{\"name\":\"%s\"}]},{\"id\":\"sim-2\",\"score\":90,\"title\":\"%s (Live)\","
         "\"first-release-date\":\"2004\",\"artist-credit\":[{\"name\":\"%s\"}]}]}", t, a, t, a);
 }
+/* An artist's info (net/artistinfo.h): whoever is asked for is the made-up
+ * quartet of the tests' saved answers (tests/data/artistinfo), found by the
+ * name alone, in Wikidata; g_sim_ai (FATHOM_SIM_AI=N, to look at the screen's
+ * other states: the kept answers in build/sim-data/artists* out of the way
+ * first): 1 nobody of that name, 2 no network, 3 no article, 4 Wikidata knows
+ * nobody and MusicBrainz is busy every time, 5 Wikipedia not answering, 6
+ * Wikidata knows nobody and MusicBrainz does */
+static int g_sim_ai;
+static long sim_ai_file(const char *name, char *buf, size_t cap)
+{
+    char path[256];
+    snprintf(path, sizeof path, "tests/data/artistinfo/%s", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    size_t n = fread(buf, 1, cap - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    return (long)n;
+}
+static char g_sim_al_by[300];          /* (who the album last searched for is by, as the search named them) */
+static long sim_ai_fetch(const char *url, char *buf, size_t cap, const volatile int *abort)
+{
+    (void)abort;
+    if (g_sim_ai == 2) return -1;
+    if (g_sim_ai == 4 && strstr(url, "musicbrainz.org")) return -1;
+    if (g_sim_ai == 5 && strstr(url, "wikipedia.org")) return -1;
+    /* an album's (Album info): the one asked for, a studio album of 2003 by whoever the library says */
+    if (strstr(url, "generator=search") && strstr(url, "P436")) {
+        char a[600], field[700];
+        sim_unquote(url, "haswbstatement:P436 ", a, sizeof a);
+        snprintf(field, sizeof field, "haswbstatement:P436 \"%s\" ", a);
+        sim_unquote(url, field, g_sim_al_by, sizeof g_sim_al_by);
+        if (g_sim_ai == 1 || g_sim_ai == 4 || g_sim_ai == 6) return sim_ai_file("wd_find_none.json", buf, cap);
+        return snprintf(buf, cap, "{\"query\":{\"pages\":[{\"title\":\"Q999999801\",\"index\":1,\"entityterms\":{\"label\":[\"%s\"],"
+                                  "\"description\":[\"2003 studio album\"]}}]}}", a);
+    }
+    if (strstr(url, "props=claims") && strstr(url, "Q999999801")) return sim_ai_file("wd_album.json", buf, cap);
+    if (strstr(url, "props=labels") && strstr(url, "Q999999860"))
+        return snprintf(buf, cap, "{\"entities\":{\"Q999999860\":{\"labels\":{\"en\":{\"value\":\"album\"}}},"
+                                  "\"Q999999861\":{\"labels\":{\"en\":{\"value\":\"studio album\"}}},"
+                                  "\"Q999999870\":{\"labels\":{\"en\":{\"value\":\"Rio Largo Records\"}}},"
+                                  "\"Q999999945\":{\"labels\":{\"en\":{\"value\":\"jazz\"}}},"
+                                  "\"Q999999943\":{\"labels\":{\"en\":{\"value\":\"fado\"}}},"
+                                  "\"Q999999901\":{\"labels\":{%s%s%s}}}}",
+                        g_sim_al_by[0] ? "\"en\":{\"value\":\"" : "", g_sim_al_by, g_sim_al_by[0] ? "\"}" : "");
+    if (strstr(url, "wikipedia.org") && strstr(url, "Tide%20Tables"))
+        return sim_ai_file(g_sim_ai == 3 ? "wiki_missing.json" : "wiki_album.json", buf, cap);
+    if (strstr(url, "generator=search")) {
+        char a[600];
+        sim_unquote(url, "haswbstatement:P434 ", a, sizeof a);
+        if (g_sim_ai == 1 || g_sim_ai == 4 || g_sim_ai == 6) return sim_ai_file("wd_find_none.json", buf, cap);
+        return snprintf(buf, cap, "{\"query\":{\"pages\":[{\"title\":\"Q999999901\",\"index\":1,\"entityterms\":{\"label\":[\"%s\"],"
+                                  "\"description\":[\"jazz quartet from Lisbon\"]}}]}}", a);
+    }
+    if (strstr(url, "props=claims")) return sim_ai_file("wd_quartet.json", buf, cap);
+    if (strstr(url, "props=labels")) return sim_ai_file("wd_labels.json", buf, cap);
+    if (strstr(url, "/release-group/")) return snprintf(buf, cap, "{\"release-groups\":[]}");
+    if (strstr(url, "/artist/?query=")) {
+        char a[600];
+        sim_unquote(url, "artist:", a, sizeof a);
+        if (g_sim_ai == 1) return snprintf(buf, cap, "{\"artists\":[]}");
+        return snprintf(buf, cap, "{\"artists\":[{\"id\":\"11111111-2222-4333-8444-555555555555\",\"name\":\"%s\"}]}", a);
+    }
+    if (strstr(url, "musicbrainz.org")) return sim_ai_file("mb_artist.json", buf, cap);
+    if (strstr(url, "wikidata.org")) return sim_ai_file("wikidata.json", buf, cap);
+    if (strstr(url, "prop=imageinfo")) return sim_ai_file("credit.json", buf, cap);
+    return sim_ai_file(g_sim_ai == 3 ? "wiki_missing.json" : "wiki.json", buf, cap);
+}
+
 static int64_t sim_cf_download(const char *url, const char *path, http_progress_fn progress, void *ctx,
                                const volatile int *abort)
 {
@@ -811,7 +883,7 @@ static const char *const screens[] = {"home", "albums", "tracks", "playlists", "
                                       "themesnew", "themeedit", "themecolours", "themecolour", "themesave",
                                       "podcasts", "podshow", "podsearch", "podnp", "podchapters", "podmenu", "podsettings",
                                       "settings", "wifi", "libsettings", "libhelp", "libunread", "unread", "unreadwhere", "xfhelp", "whatsnew", "whatsnewend", "aboutwn", "covermenu", "covermenuown", "coverfind",
-                                      "albummenu", "artistmenu", "aartistmenu", "homealbumsmenu", "homesearchmenu", "homemove",
+                                      "albummenu", "artistmenu", "aartistmenu", "artistinfo", "artistinfomore", "artistinfoend", "albuminfo", "albuminfoend", "homealbumsmenu", "homesearchmenu", "homemove",
                                       "smartlists", "smartopen", "smartmenu",
                                       "cv-tracks", "cv-artist", "cv-artistsongs", "cv-playlist", "cv-queue",
                                       "welcome", "welcomeend", "abouttips", "rescanlooking", "rescanchecking", "rescan", "rescanalbums", "rescanworking", "rescancovers",
@@ -920,6 +992,19 @@ static int screenshots(const char *dir, theme_t *themes, const ui_fonts_t *fonts
         if (g_theme_shots || (only_theme && atoi(only_theme) != t)) continue;
         ui_set_theme(t);
         for (size_t s = 0; s < sizeof screens / sizeof screens[0]; s++) {
+            /* FATHOM_SIM_ONLY_SCREENS=artistinfo,artistinfoend: those alone (a screen being worked on:
+             * all of them take ten minutes) */
+            const char *only = getenv("FATHOM_SIM_ONLY_SCREENS");
+            if (only) {
+                size_t n = strlen(screens[s]);
+                const char *at = only;
+                int listed = 0;
+                while (!listed && (at = strstr(at, screens[s])) != NULL) {
+                    listed = (at == only || at[-1] == ',') && (at[n] == ',' || at[n] == '\0');
+                    at += n;
+                }
+                if (!listed) continue;
+            }
             if (s > 0 && !strcmp(screens[s - 1], "wifi")) {   /* (its made-up networks: for that screen only) */
                 ui_set_hooks(&g_hooks);
                 ui_wifi_changed();
@@ -1637,7 +1722,7 @@ static int lang_check(const char *file, theme_t *themes, const ui_fonts_t *fonts
  * Wi-Fi as the UI sees it, faked: off, starting, on with nothing joined, or
  * connected. Nothing here reaches a network: the stations are made up and
  * this build's player has nothing that could open them. */
-static struct { int on, state, toggles, wakes; char busy[16]; } g_ww;
+static struct { int on, state, toggles, wakes, says; char busy[16]; } g_ww;
 static int ww_state(char *busy, size_t cap, ui_wifi_status_t *st)
 {
     snprintf(busy, cap, "%s", g_ww.busy);
@@ -1649,6 +1734,8 @@ static void ww_do(int what, const char *ssid, const char *password)
 {
     (void)ssid; (void)password;
     if (what == UI_WIFI_TOGGLE) g_ww.toggles++;
+    /* (as the player's Wi-Fi goes: what the switch says changes at the press, and its news of that comes later) */
+    if (what == UI_WIFI_TOGGLE && g_ww.says) snprintf(g_ww.busy, sizeof g_ww.busy, "%s", g_ww.on ? "Stopping" : "Starting");
 }
 static void ww_wake(void) { g_ww.wakes++; }
 static int ww_ready(char *why, size_t cap)
@@ -2258,6 +2345,9 @@ static int wifi_wait_check(theme_t *themes, const ui_fonts_t *fonts)
  * through the clock output: nothing ends by itself while a check runs. ---- */
 static int g_uc_bad;
 #define UC(cond) do { if (!(cond)) { fprintf(stderr, "ui-checks: line %d: %s\n", __LINE__, #cond); g_uc_bad++; } } while (0)
+/* (the same, saying what it found) */
+#define UCF(cond, fmt, ...) \
+    do { if (!(cond)) { fprintf(stderr, "ui-checks: line %d: %s: " fmt "\n", __LINE__, #cond, __VA_ARGS__); g_uc_bad++; } } while (0)
 
 #define UC_LONG "Beta Is The Second Letter Of The Greek Alphabet And Too Long For A Row"
 static int uc_song(const char *file, const char *title, const char *artist, const char *album, int no)
@@ -2646,7 +2736,8 @@ static void uc_more_menus(void)
     advance(400);
     ui_list_state(NULL, &n, NULL);
     t = ui_test_toast();
-    UC(n == 6 && !(t && strstr(t, "No actions")));
+    UC(n == 7 && !(t && strstr(t, "No actions")));   /* (Play, Shuffle, Play next, Add to queue, Add to playlist,
+                                                       * Add to favourites, Artist info) */
     ui_key(UI_KEY_BACK);
     advance(400);
 
@@ -2919,6 +3010,8 @@ static int uc_menu(const char *label)
     return 0;
 }
 
+static int frame(const char *dir, const char *name);   /* (below: a picture of the screen) */
+
 /* U6: what is opened from Now Playing doesn't pile up under it. Show queue
  * and back to Now Playing with a long <Back>, ten times, left a Queue each
  * time: with the eight levels in use <Menu> did nothing, and from Now Playing
@@ -2936,7 +3029,7 @@ static void uc_piles(void)
         advance(400);
         UC(ui_list_state(NULL, NULL, NULL) == 0);
     }
-    for (int i = 0; i < 4; i++) {                 /* Go to artist: its page, once */
+    for (int i = 0; i < 4; i++) {                 /* Go to artist: the artists' list, once */
         UC(uc_menu("Go to artist") == 0);
         UC(ui_list_state(NULL, NULL, NULL) == 2);
         ui_key(UI_KEY_BACK_LONG);
@@ -2978,11 +3071,10 @@ static void uc_piles(void)
     ui_key(UI_KEY_BACK_LONG);
     advance(400);
     UC(uc_menu("Go to artist") == 0);
-    ui_key(UI_KEY_OK);
-    advance(400);
+    for (int i = 0; i < 2; i++) { ui_key(UI_KEY_OK); advance(400); }   /* their albums, an album's songs */
     UC(uc_menu("Add to playlist") == 0);
-    UC(ui_list_state(NULL, NULL, NULL) == 6);     /* Home, Songs, the first list, the artist, the album, the second */
-    for (int i = 0; i < 3; i++) { ui_key(UI_KEY_BACK); advance(400); }
+    UC(ui_list_state(NULL, NULL, NULL) == 7);     /* Home, Songs, the first list, the artists, the artist, the album, the second */
+    for (int i = 0; i < 4; i++) { ui_key(UI_KEY_BACK); advance(400); }
     UC(ui_list_state(NULL, NULL, NULL) == 3);     /* the first one again */
     ui_key(UI_KEY_OK);                            /* New playlist */
     advance(400);
@@ -3038,18 +3130,100 @@ static void uc_piles(void)
         }
     } else UC(!"smartopen");
 
-    /* The ten levels in use, by going from page to page in the lists (a
-     * song's artist, an album of theirs, a song's artist...): <Menu> on Now
-     * Playing opens nothing, and stays there; the lists are as they were. */
+    /* Go to album, Go to artist: a list that has it, on its row (its entry,
+     * where <Menu> is its own: Shuffle, Add to queue; not its inside, where
+     * nothing offered those); <Play> opens it from there. An album: among its
+     * artist's albums; an artist: among the artists. */
+    /* (a second album for one artist, while this is checked: with one each, an artist's albums open on the right row anyway) */
+    UC(uc_song("Dove", "Dove", "Dan", "Zeta", 1) == 0);
+    library_scan(g_lib, "uc-music", NULL, NULL);
+    ui_library_changed();
     ui_show("songs");
     advance(400);
-    UC(uc_menu("Go to album") == 0);
-    for (int i = 0; i < 3; i++) {
-        UC(uc_menu("Go to artist") == 0);
-        ui_key(UI_KEY_OK);                        /* their album */
+    {
+        lib_track_t t;
+        char album[128] = "", artist[128] = "";
+        int sel = -1, rows = 0;
+        int64_t by = 0;
+        memset(&t, 0, sizeof t);
+        UC(uc_id("Dove") >= 0 && library_track(g_lib, uc_id("Dove"), &t) == 0 && t.album_id);
+        by = library_album_artist(g_lib, t.album_id);
+        UC(library_album_name(g_lib, t.album_id, album, sizeof album) == 0);
+        UC(by && library_artist_name(g_lib, by, artist, sizeof artist) == 0);
+        UCF(ui_test_row(t.title) >= 0, "no row \"%s\"", t.title);
+        uc_row(ui_test_row(t.title));
+        UC(uc_menu("Go to album") == 0);
+        UC(ui_list_state(&sel, &rows, NULL) == 3);   /* Home, Songs, the artist's albums */
+        UCF(strstr(ui_test_title(), artist) && rows == 2 && sel == 1 && sel == ui_test_row(album), "\"%s\" row %d of %d, \"%s\" is %d",
+            ui_test_title(), sel, rows, album, ui_test_row(album));
+        UCF(ui_test_top() <= sel && ui_test_top() >= sel - 2, "top %d, row %d", ui_test_top(), sel);
+        if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "gotoalbum");   /* (to look at it) */
+        ui_key(UI_KEY_MENU);
         advance(400);
+        UC(ui_test_ctx_row("Shuffle") >= 0 && ui_test_ctx_row("Add to queue") >= 0);
+        UC(ui_test_ctx_row("Go to album") < 0 && ui_test_ctx_row("Go to artist") < 0);   /* (it is among theirs already) */
+        ui_key(UI_KEY_BACK);
+        advance(400);
+        ui_key(UI_KEY_OK);                        /* <Play>: the album, as from any list of albums */
+        advance(400);
+        UCF(ui_list_state(NULL, NULL, NULL) == 4 && strstr(ui_test_title(), album), "\"%s\"", ui_test_title());
+        ui_key(UI_KEY_BACK);                      /* (<Back> from it: the artist's albums again, on its row) */
+        advance(400);
+        UC(ui_list_state(&sel, NULL, NULL) == 3 && sel == ui_test_row(album));
+        ui_key(UI_KEY_OK);
+        advance(400);
+        UC(uc_menu("Go to artist") == 0);         /* (of its first song) */
+        UC(ui_list_state(&sel, &rows, NULL) == 5);
+        UC(library_artist_name(g_lib, t.artist_id, artist, sizeof artist) == 0);
+        UCF(sel > 0 && sel == ui_test_row(artist), "\"%s\" row %d of %d, \"%s\" is %d", ui_test_title(), sel, rows, artist,
+            ui_test_row(artist));
+        if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "gotoartist");
+        ui_key(UI_KEY_MENU);
+        advance(400);
+        UC(ui_test_ctx_row("Add to queue") >= 0 && ui_test_ctx_row("Go to artist") < 0);
+        ui_key(UI_KEY_BACK);
+        advance(400);
+        ui_key(UI_KEY_OK);                        /* <Play>: their albums */
+        advance(400);
+        UCF(ui_list_state(NULL, NULL, NULL) == 6 && strstr(ui_test_title(), artist), "\"%s\"", ui_test_title());
+        /* from Now Playing: the same kind of list, and a long <Back> is Now Playing again */
+        ui_show("nowplaying");
+        advance(400);
+        {
+            lib_track_t np;
+            char npalbum[128] = "";
+            memset(&np, 0, sizeof np);
+            UC(player_order_pos(g_player) >= 0 &&
+               library_track(g_lib, player_order_at(g_player, player_order_pos(g_player)), &np) == 0);
+            UC(library_album_name(g_lib, np.album_id, npalbum, sizeof npalbum) == 0);
+            UC(uc_menu("Go to album") == 0);
+            UCF(ui_list_state(&sel, NULL, NULL) >= 2 && sel >= 0 && sel == ui_test_row(npalbum), "\"%s\" row %d, \"%s\" is %d",
+                ui_test_title(), sel, npalbum, ui_test_row(npalbum));
+        }
+        ui_key(UI_KEY_BACK_LONG);
+        advance(400);
+        UC(ui_list_state(NULL, NULL, NULL) == 0);
     }
-    UC(uc_menu("Go to artist") == 0);
+    ui_show("home");
+    advance(400);
+    UC(remove("uc-music/Dove.flac") == 0);        /* (the library as it was) */
+    library_scan(g_lib, "uc-music", NULL, NULL);
+    ui_library_changed();
+    UC(uc_id("Dove") < 0);
+
+    /* The ten levels in use, by going from page to page in the lists (a
+     * song's album among its artist's, its songs, its artist among the artists, an album of
+     * theirs, a song's artist...): <Menu> on Now Playing opens nothing, and
+     * stays there; the lists are as they were. */
+    ui_show("songs");
+    advance(400);
+    UC(uc_menu("Go to album") == 0);              /* (among its artist's) */
+    ui_key(UI_KEY_OK);                            /* its songs */
+    advance(400);
+    for (int i = 0; i < 2; i++) {
+        UC(uc_menu("Go to artist") == 0);
+        for (int k = 0; k < 2; k++) { ui_key(UI_KEY_OK); advance(400); }   /* their albums, an album's songs */
+    }
     UC(ui_list_state(NULL, NULL, NULL) == 10);
     ui_key(UI_KEY_BACK_LONG);
     advance(400);
@@ -3083,16 +3257,21 @@ static void uc_wifi_do(int what, const char *ssid, const char *password)
 }
 /* ...and Bluetooth: on, with these devices */
 static ui_bt_dev_t g_uc_dev[3];
-static int uc_bt_state(char *busy, size_t cap) { snprintf(busy, cap, "%s", ""); return 1; }
+static char g_uc_bt_busy[16];          /* (what the faked Bluetooth says it's at; "" nothing) */
+static int g_uc_bt_off, g_uc_bt_says;  /* (off; and its switch pressed changes what it says at once, as the player's) */
+static int uc_bt_state(char *busy, size_t cap) { snprintf(busy, cap, "%s", g_uc_bt_busy); return !g_uc_bt_off; }
 static int uc_bt_devices(ui_bt_dev_t *out, int max)
 {
     int n = max < 3 ? max : 3;
     memcpy(out, g_uc_dev, (size_t)n * sizeof *out);
     return n;
 }
+static char g_uc_repair[18];
 static void uc_bt_do(int what, const char *addr)
 {
     if (what == UI_BT_PRESS) snprintf(g_uc_pressed, sizeof g_uc_pressed, "%s", addr);
+    if (what == UI_BT_REPAIR) snprintf(g_uc_repair, sizeof g_uc_repair, "%s", addr ? addr : "");
+    if (what == UI_BT_TOGGLE && g_uc_bt_says) snprintf(g_uc_bt_busy, sizeof g_uc_bt_busy, "%s", g_uc_bt_off ? "Starting" : "Stopping");
 }
 static void uc_wifi_hooks(void)
 {
@@ -3115,6 +3294,209 @@ static int uc_open(const char *text)
     ui_key(UI_KEY_OK);
     advance(400);
     return 0;
+}
+
+/* Settings > About > Update bootloader: there only while the device says a
+ * newer one came with this version; pressed, it asks first, with what will
+ * happen said where a row's help goes; Not now and <Back> ask nothing of the
+ * device, Update and restart tells it once. */
+static int g_uc_bl_ready, g_uc_bl_asked;
+static int uc_bl_ready(void) { return g_uc_bl_ready; }
+static void uc_bl_do(void) { g_uc_bl_asked++; }
+
+static void uc_bootloader_update(void)
+{
+    ui_hooks_t hooks = g_hooks;
+    int n0 = 0, n1 = 0, depth;
+    hooks.bootloader_ready = uc_bl_ready;
+    hooks.bootloader_do = uc_bl_do;
+    ui_set_hooks(&hooks);
+    g_uc_bl_ready = 0, g_uc_bl_asked = 0;
+    ui_show("about");
+    advance(400);
+    depth = ui_list_state(NULL, &n0, NULL);
+    UC(ui_test_row("Update bootloader") < 0 && ui_test_row("Uninstall Fathom") >= 0);
+    int uninstall0 = ui_test_row("Uninstall Fathom"), reset0 = ui_test_row("Reset all settings");
+    g_uc_bl_ready = 1;                             /* (a start found one) */
+    ui_show("albums");
+    advance(400);
+    ui_show("about");
+    advance(400);
+    ui_list_state(NULL, &n1, NULL);
+    int row = ui_test_row("Update bootloader");
+    UCF(n1 == n0 + 1 && row >= 0 && row == uninstall0 && ui_test_row("Uninstall Fathom") == uninstall0 + 1 &&
+        ui_test_row("Reset all settings") == reset0 + 1 && ui_test_row("Check automatically") == row - 1,
+        "About with a bootloader to install: %d rows of %d, the row at %d (Uninstall was at %d)", n1, n0 + 1, row, uninstall0);
+    UC(ui_test_row_arrow(row) == 1);                /* (it opens a page) */
+    uc_row(row);
+    ui_key(UI_KEY_MENU);                           /* its help */
+    advance(400);
+    UCF(ui_test_toast() && strstr(ui_test_toast(), "came with a newer bootloader"), "its help: \"%s\"",
+        ui_test_toast() ? ui_test_toast() : "(nothing)");
+    ui_key(UI_KEY_OK);
+    advance(400);
+    UCF(ui_list_state(NULL, NULL, NULL) == depth + 1 && strstr(ui_test_title(), "Update the bootloader?") &&
+        ui_test_row("Update and restart") == 0 && ui_test_row("Not now") == 1 && ui_test_toast() &&
+        strstr(ui_test_toast(), "restarts, updates its bootloader and starts again") && g_uc_bl_asked == 0,
+        "the question: depth %d of %d, title \"%s\", said \"%s\", the device told %d times", ui_list_state(NULL, NULL, NULL), depth + 1,
+        ui_test_title(), ui_test_toast() ? ui_test_toast() : "(nothing)", g_uc_bl_asked);
+    if (getenv("FATHOM_SIM_GOTO_SHOT")) {          /* (to look at it, with what's said: that is on the top layer) */
+        lv_obj_t *lifted[32];
+        uint32_t n_lifted = 0;
+        for (uint32_t c = 0; c < lv_obj_get_child_count(lv_layer_top()) && n_lifted < 32; c++)
+            if (!lv_obj_has_flag(lv_obj_get_child(lv_layer_top(), (int32_t)c), LV_OBJ_FLAG_HIDDEN))
+                lifted[n_lifted++] = lv_obj_get_child(lv_layer_top(), (int32_t)c);
+        for (uint32_t k = 0; k < n_lifted; k++) lv_obj_set_parent(lifted[k], lv_screen_active());
+        frame(getenv("FATHOM_SIM_GOTO_SHOT"), "bootloader-ask");
+        for (uint32_t k = 0; k < n_lifted; k++) lv_obj_set_parent(lifted[k], lv_layer_top());
+    }
+    uc_row(1);
+    ui_key(UI_KEY_MENU);                           /* Not now's help */
+    advance(400);
+    UC(ui_test_toast() && strstr(ui_test_toast(), "It stays here"));
+    ui_key(UI_KEY_OK);                             /* Not now */
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth && g_uc_bl_asked == 0 && ui_test_row("Update bootloader") == row);
+    ui_key(UI_KEY_OK);                             /* asked again */
+    advance(400);
+    ui_key(UI_KEY_BACK);                           /* <Back>: as Not now */
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth && g_uc_bl_asked == 0);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    UC(ui_test_row("Update and restart") == 0);
+    uc_row(0);
+    ui_key(UI_KEY_OK);                             /* Update and restart */
+    advance(400);
+    UCF(g_uc_bl_asked == 1 && ui_list_state(NULL, NULL, NULL) == depth, "Update and restart: the device told %d times, depth %d of %d",
+        g_uc_bl_asked, ui_list_state(NULL, NULL, NULL), depth);
+    /* installed (the start after it finds none to offer): the row is gone, the rows under it back where they were */
+    g_uc_bl_ready = 0;
+    ui_show("albums");
+    advance(400);
+    ui_show("about");
+    advance(400);
+    ui_list_state(NULL, &n1, NULL);
+    UC(n1 == n0 && ui_test_row("Update bootloader") < 0 && ui_test_row("Uninstall Fathom") == uninstall0);
+    ui_show("albums");
+    advance(400);
+    ui_set_hooks(&g_hooks);
+}
+
+/* Headphones that have forgotten this player: a question over whatever is
+ * shown, once however often it's said, with why it's asked. Not now: put away, nothing asked of
+ * Bluetooth. Forget and pair again: Bluetooth is told to, for those
+ * headphones, and its page is shown; <Back> from it is where the question
+ * came up (Now Playing, when it came up there). <Menu> on a row: its help. */
+static void uc_bt_forgotten(void)
+{
+    static const char ADDR[] = "AA:BB:CC:DD:EE:FF";
+    int depth;
+    uc_wifi_hooks();
+    g_uc_repair[0] = '\0';
+    ui_show("albums");
+    advance(400);
+    depth = ui_list_state(NULL, NULL, NULL);
+    ui_key(UI_KEY_MENU);                           /* (a menu open: it makes way) */
+    advance(400);
+    ui_bt_forgotten(ADDR, "Made-up Buds");
+    advance(400);
+    UCF(ui_list_state(NULL, NULL, NULL) == depth + 1 && strstr(ui_test_title(), "Pair headphones again?") &&
+        ui_test_row("Forget and pair again") == 0 && ui_test_row("Not now") == 1 && ui_test_toast() &&
+        !strcmp(ui_test_toast(), "Made-up Buds forgot this player. To pair again, set the headphones to pairing mode."),
+        "the question: depth %d of %d, title \"%s\", said \"%s\"", ui_list_state(NULL, NULL, NULL), depth + 1, ui_test_title(),
+        ui_test_toast() ? ui_test_toast() : "(nothing)");
+    if (getenv("FATHOM_SIM_GOTO_SHOT")) {          /* (to look at it, with what's said: that is on the top layer) */
+        lv_obj_t *lifted[32];
+        uint32_t n_lifted = 0;
+        for (uint32_t c = 0; c < lv_obj_get_child_count(lv_layer_top()) && n_lifted < 32; c++)
+            if (!lv_obj_has_flag(lv_obj_get_child(lv_layer_top(), (int32_t)c), LV_OBJ_FLAG_HIDDEN))
+                lifted[n_lifted++] = lv_obj_get_child(lv_layer_top(), (int32_t)c);
+        for (uint32_t k = 0; k < n_lifted; k++) lv_obj_set_parent(lifted[k], lv_screen_active());
+        frame(getenv("FATHOM_SIM_GOTO_SHOT"), "bt-forgotten");
+        for (uint32_t k = 0; k < n_lifted; k++) lv_obj_set_parent(lifted[k], lv_layer_top());
+    }
+    ui_bt_forgotten(ADDR, "Made-up Buds");         /* (said again: still one question) */
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth + 1);
+    ui_key(UI_KEY_DOWN);                           /* (a key: what was said is put away, and the key does what it does) */
+    advance(400);
+    UC(!ui_test_toast() && ui_list_state(NULL, NULL, NULL) == depth + 1);
+    ui_key(UI_KEY_MENU);                           /* a row's help */
+    advance(400);
+    UC(ui_test_toast() && strstr(ui_test_toast(), "Their menu has Forget this device") && ui_list_state(NULL, NULL, NULL) == depth + 1);
+    uc_row(1);
+    ui_key(UI_KEY_OK);                             /* Not now */
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth && !g_uc_repair[0]);
+    ui_bt_forgotten(ADDR, "");                     /* (no name known: the row alone) */
+    advance(400);
+    UC(ui_test_row("Forget and pair again") == 0 && ui_test_toast() && !strncmp(ui_test_toast(), "The headphones forgot this player.", 34));
+    ui_key(UI_KEY_OK);                             /* Forget and pair again */
+    advance(400);
+    UCF(!strcmp(g_uc_repair, ADDR) && ui_list_state(NULL, NULL, NULL) == depth + 1 && strstr(ui_test_title(), "Bluetooth"),
+        "pair again: told \"%s\", depth %d of %d, title \"%s\"", g_uc_repair, ui_list_state(NULL, NULL, NULL), depth + 1, ui_test_title());
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth);
+    /* on Now Playing: over it, and Now Playing again after either answer (Bluetooth's page between, for the first) */
+    uc_cue(0);
+    ui_show("nowplaying");
+    advance(400);
+    ui_bt_forgotten(ADDR, "Made-up Buds");
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) > 0 && ui_test_row("Not now") == 1);
+    uc_row(1);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0);
+    g_uc_repair[0] = '\0';
+    ui_bt_forgotten(ADDR, "Made-up Buds");
+    advance(400);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    UC(!strcmp(g_uc_repair, ADDR) && ui_list_state(NULL, NULL, NULL) > 0 && strstr(ui_test_title(), "Bluetooth"));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0);
+    /* (nothing to ask about, or no Bluetooth: no question) */
+    ui_bt_forgotten("", "X");
+    ui_set_hooks(&g_hooks);
+    ui_show("home");
+    advance(400);
+}
+
+/* Bluetooth's switch pressed: its row says what Bluetooth says at the press
+ * ("Stopping"; off, "Starting"), without waiting for its news. (The seconds
+ * of "On" after a press were device/bt.c's, as Wi-Fi's were wifi.c's: this
+ * keeps the screen's half.) */
+static void uc_bt_switch(void)
+{
+    uc_wifi_hooks();
+    g_uc_bt_says = 1;
+    g_uc_bt_off = 0;
+    g_uc_bt_busy[0] = '\0';
+    ui_show("bluetooth");
+    advance(400);
+    uc_row(0);
+    UCF(!strcmp(ui_test_row_meta(0), "On"), "Bluetooth's switch, on: \"%s\"", ui_test_row_meta(0));
+    ui_key(UI_KEY_OK);
+    advance(50);
+    UCF(!strcmp(ui_test_row_meta(0), "Stopping"), "Bluetooth's switch at the press: \"%s\"", ui_test_row_meta(0));
+    g_uc_bt_off = 1;
+    g_uc_bt_busy[0] = '\0';
+    ui_bt_changed();
+    advance(300);
+    uc_row(0);
+    UCF(!strcmp(ui_test_row_meta(0), "Off"), "Bluetooth's switch, off: \"%s\"", ui_test_row_meta(0));
+    ui_key(UI_KEY_OK);
+    advance(50);
+    UCF(!strcmp(ui_test_row_meta(0), "Starting"), "Bluetooth's switch at the press, off: \"%s\"", ui_test_row_meta(0));
+    g_uc_bt_says = g_uc_bt_off = 0;
+    g_uc_bt_busy[0] = '\0';
+    ui_set_hooks(&g_hooks);
+    ui_show("home");
+    advance(400);
 }
 
 /* Wi-Fi: the network joined is in its row at the top, not again in the list;
@@ -3211,6 +3593,34 @@ static void uc_wifi_starting(void)
     int on = g_ww.toggles == 2 && settings_get_int("wifi.on", -1) == 1;
     UC(on);
     if (!off || !on) printf("wifi starting: %d presses passed on, wifi.on %d\n", g_ww.toggles, settings_get_int("wifi.on", -1));
+    /* The switch pressed with Wi-Fi on: its row says what the player's Wi-Fi
+     * says at the press ("Stopping"), without waiting for its news; off,
+     * "Starting". (The row always did: the seconds of "On" after a press the
+     * owner saw were device/wifi.c's, which said Stopping only once its worker
+     * had come to it. This keeps the screen's half as it is.) */
+    g_ww.says = 1;
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    advance(300);
+    uc_row(0);
+    UCF(!strcmp(ui_test_row_meta(0), "On"), "the switch, on: \"%s\"", ui_test_row_meta(0));
+    ui_key(UI_KEY_OK);
+    advance(50);
+    UCF(g_ww.toggles == 3 && !strcmp(ui_test_row_meta(0), "Stopping"), "the switch at the press: \"%s\"", ui_test_row_meta(0));
+    ww_set(0, UI_WIFI_OFF, "");
+    advance(300);
+    uc_row(0);
+    UCF(!strcmp(ui_test_row_meta(0), "Off"), "the switch, off: \"%s\"", ui_test_row_meta(0));
+    ui_key(UI_KEY_OK);
+    advance(50);
+    UCF(g_ww.toggles == 4 && !strcmp(ui_test_row_meta(0), "Starting"), "the switch at the press, off: \"%s\"", ui_test_row_meta(0));
+    g_ww.says = 0;
+    /* ...and pressed again while a start that was turned off says Stopping: still off at the next start */
+    ww_set(0, UI_WIFI_OFF, "Stopping");
+    advance(300);
+    settings_set_int("wifi.on", 0);
+    ui_key(UI_KEY_OK);
+    advance(50);
+    UCF(g_ww.toggles == 5 && settings_get_int("wifi.on", -1) == 0, "pressed while a start stops: wifi.on %d", settings_get_int("wifi.on", -1));
     settings_set("wifi.on", was);
     ww_set(0, UI_WIFI_OFF, "");
     ui_set_hooks(&g_hooks);
@@ -3300,13 +3710,36 @@ static void uc_ask_time_zone(void)
     ui_ask_time_zone();
     ui_tick_1s();
     advance(300);
-    int open = ui_test_title() && settings_get_int("clock.tz_asked", 0) == 1;
+    int open = ui_test_title() && settings_get_int("clock.tz_asked", 0) == 1 && ui_test_clock_screen() == 2;
     ui_key(UI_KEY_DOWN);                          /* (the wheel: the zone) */
     advance(100);
-    ui_key(UI_KEY_OK);                            /* kept, and done */
+    netclock_set_confirmed(0);                    /* (the network hasn't set the clock) */
+    ui_key(UI_KEY_OK);                            /* the zone kept, then the date and time */
     advance(300);
     const char *z = settings_get("clock.tz", "");
     int kept = z[0] && strcmp(z, "UTC");
+    int then_time = ui_test_clock_screen() == 1 && ui_test_clock_cur() == (netclock_unset() ? DT_YEAR : DT_HOUR);
+    ui_key(UI_KEY_BACK);                          /* done (nothing changed) */
+    advance(300);
+    then_time = then_time && ui_test_clock_screen() == 0 && !strcmp(settings_get("clock.tz", ""), z);
+    UC(then_time);
+    if (!then_time) printf("time zone ask: then the time: %d (cur %d)\n", ui_test_clock_screen(), ui_test_clock_cur());
+    /* the clock set by the network since the start: Play keeps the zone and is done */
+    settings_set("clock.tz", "");
+    settings_set_int("clock.tz_asked", 0);
+    ui_ask_time_zone();
+    ui_tick_1s();
+    advance(300);
+    netclock_set_confirmed(1);
+    ui_key(UI_KEY_DOWN);
+    advance(100);
+    ui_key(UI_KEY_OK);
+    advance(300);
+    int done = ui_test_clock_screen() == 0 && settings_get("clock.tz", "")[0];
+    netclock_set_confirmed(0);
+    UC(done);
+    if (!done) printf("time zone ask: clock confirmed, still open: %d\n", ui_test_clock_screen());
+    z = settings_get("clock.tz", "");
     ui_ask_time_zone();                           /* asked already: nothing */
     settings_set("clock.tz", "");
     ui_ask_time_zone();
@@ -3631,29 +4064,162 @@ static void uc_usb_question(void)
     UC(ui_list_state(NULL, NULL, NULL) == 1);     /* and Home under them, no question */
 }
 
-/* U12: Now Playing > Menu > Find cover that can't start (no network) leaves
- * Now Playing showing, not the list under it; and with Wi-Fi off, the
- * question it asks goes back to Now Playing */
+/* Find cover asked for without Wi-Fi: its screen opens all the same and waits
+ * for Wi-Fi itself, as Artist info's. From Now Playing's menu, Wi-Fi still
+ * joining: the screen over Now Playing, waiting, then the answer; <Back> is
+ * Now Playing. Off: "Turn on Wi-Fi?" (<Back> from it: Now Playing, U12), and
+ * at Turn on the screen at once. From a list: the same; left while it
+ * waits, nothing is looked for; never connected, said on the screen, where
+ * <Play> tries again. (Before: "Not connected yet" and nothing, and Turn on
+ * went back to where it was asked with the request dropped.) */
+static long uc_cf_none(const char *url, char *buf, size_t cap, const volatile int *abort);
+static int g_uc_cf_asked;
+static long uc_cf_counted(const char *url, char *buf, size_t cap, const volatile int *abort)
+{
+    g_uc_cf_asked++;
+    return uc_cf_none(url, buf, cap, abort);
+}
+/* Find cover's title once it says want (the lookup's own time): 1, or 0 if it never does */
+static int uc_cf_says(const char *want)
+{
+    for (int i = 0; i < 80; i++) {
+        struct timespec ts = {0, 10 * 1000 * 1000L};
+        nanosleep(&ts, NULL);
+        ui_tick();
+        advance(100);
+        if (!strcmp(ui_test_cf_title(NULL, NULL), want)) return 1;
+    }
+    return 0;
+}
+
 static void uc_find_cover_np(void)
 {
+    int depth;
     ui_hooks_t hooks = g_hooks;
     hooks.wifi_state = ww_state;
     hooks.wifi_networks = uc_networks;
     hooks.wifi_do = ww_do;
+    hooks.wifi_wake = ww_wake;
     hooks.radio_ready = ww_ready;
     ui_set_hooks(&hooks);
-    ww_set(1, UI_WIFI_ON, "");                    /* on, nothing joined */
+    cf_set_fetch(uc_cf_counted);
+    cf_set_mb_gap_ms(0);
+    cf_set_apple_gap_ms(0);
+    UC(cf_start("uc-covers") == 0);
+    g_ww.toggles = 0;
+    g_uc_cf_asked = 0;
+    /* from Now Playing, on with nothing joined: the screen over it, waiting; nothing asked yet */
+    ww_set(1, UI_WIFI_ON, "");
     uc_cue(0);
     ui_show("nowplaying");
     advance(400);
     UC(uc_menu("Find cover") == 0);
-    UC(ui_list_state(NULL, NULL, NULL) == 0);     /* said why; still Now Playing */
-    ww_set(0, UI_WIFI_OFF, "");
-    UC(uc_menu("Find cover") == 0);
-    UC(ui_list_state(NULL, NULL, NULL) == 2);     /* "Turn on Wi-Fi?" */
+    ui_tick();
+    advance(200);
+    UCF(ui_list_state(NULL, NULL, NULL) > 0 && !strcmp(ui_test_cf_title(NULL, NULL), "Waiting for\nWi-Fi") && g_uc_cf_asked == 0 && !ui_test_toast(),
+        "Find cover, joining: depth %d, \"%s\", %d asked", ui_list_state(NULL, NULL, NULL), ui_test_cf_title(NULL, NULL), g_uc_cf_asked);
+    if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "coverfind-wifi");   /* (to look at it) */
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    UC(uc_cf_says("Nothing found") && g_uc_cf_asked > 0);
     ui_key(UI_KEY_BACK);
     advance(400);
     UC(ui_list_state(NULL, NULL, NULL) == 0);
+    /* off: asked, over Now Playing; <Back> from the question is Now Playing (U12) */
+    ww_set(0, UI_WIFI_OFF, "");
+    UC(uc_menu("Find cover") == 0);
+    UC(ui_list_state(NULL, NULL, NULL) == 2 && ui_test_row("Turn on Wi-Fi") == 0);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0);
+    /* ...Turn on: the screen at once, waiting, over Now Playing; then the answer; <Back> is Now Playing */
+    g_uc_cf_asked = 0;
+    UC(uc_menu("Find cover") == 0);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    ui_tick();
+    advance(200);
+    UCF(g_ww.toggles == 1 && ui_list_state(NULL, NULL, NULL) > 0 && !strcmp(ui_test_cf_title(NULL, NULL), "Waiting for\nWi-Fi") && g_uc_cf_asked == 0,
+        "Find cover at Turn on: depth %d, \"%s\", %d toggles", ui_list_state(NULL, NULL, NULL), ui_test_cf_title(NULL, NULL), g_ww.toggles);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    UC(uc_cf_says("Nothing found") && g_uc_cf_asked > 0);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0);
+    /* ...Not now: Now Playing, nothing later */
+    ww_set(0, UI_WIFI_OFF, "");
+    g_uc_cf_asked = 0;
+    UC(uc_menu("Find cover") == 0);
+    uc_row(1);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    ui_tick();
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0 && g_ww.toggles == 1 && g_uc_cf_asked == 0);
+    /* from a list, joining: the screen waits; left meanwhile: nothing looked for */
+    ww_set(1, UI_WIFI_ON, "");
+    ui_show("albums");
+    advance(400);
+    depth = ui_list_state(NULL, NULL, NULL);
+    ui_show("coverfind");
+    ui_tick();
+    advance(200);
+    UC(ui_list_state(NULL, NULL, NULL) == depth + 1 && !strcmp(ui_test_cf_title(NULL, NULL), "Waiting for\nWi-Fi"));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    ui_tick();
+    advance(400);
+    ui_tick();
+    UC(ui_list_state(NULL, NULL, NULL) == depth && g_uc_cf_asked == 0);
+    /* ...never connected: said on the screen after 45 s; <Play> waits again, and looks when it's there */
+    ww_set(1, UI_WIFI_ON, "");
+    ui_show("coverfind");
+    ui_tick();
+    advance(200);
+    g_fake_ms += 46000;
+    ui_tick();
+    advance(200);
+    UCF(!strcmp(ui_test_cf_title(NULL, NULL), "Couldn't look it up") && g_uc_cf_asked == 0, "Find cover, never connected: \"%s\"",
+        ui_test_cf_title(NULL, NULL));
+    ww_set(1, UI_WIFI_CONNECTED, "");              /* (connected later: nothing by itself, it has said it gave up) */
+    ui_tick();
+    advance(300);
+    UC(!strcmp(ui_test_cf_title(NULL, NULL), "Couldn't look it up") && g_uc_cf_asked == 0);
+    ww_set(1, UI_WIFI_ON, "");
+    ui_key(UI_KEY_OK);
+    ui_tick();
+    advance(200);
+    UC(!strcmp(ui_test_cf_title(NULL, NULL), "Waiting for\nWi-Fi"));
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    UC(uc_cf_says("Nothing found") && g_uc_cf_asked > 0);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    /* ...and <Play> there with Wi-Fi turned off since: asked, over the screen; Turn on: the screen, waiting */
+    ww_set(1, UI_WIFI_ON, "");
+    ui_show("coverfind");
+    ui_tick();
+    advance(200);
+    g_fake_ms += 46000;
+    ui_tick();
+    advance(200);
+    UC(!strcmp(ui_test_cf_title(NULL, NULL), "Couldn't look it up"));
+    ww_set(0, UI_WIFI_OFF, "");
+    ui_key(UI_KEY_OK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth + 2 && ui_test_row("Turn on Wi-Fi") == 0);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    ui_tick();
+    advance(200);
+    UC(g_ww.toggles == 2 && ui_list_state(NULL, NULL, NULL) == depth + 1 && !strcmp(ui_test_cf_title(NULL, NULL), "Waiting for\nWi-Fi"));
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    UC(uc_cf_says("Nothing found"));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth);
+    cf_stop();
+    ww_set(0, UI_WIFI_OFF, "");
     ui_set_hooks(&g_hooks);
     ui_show("home");
     advance(400);
@@ -6009,6 +6575,179 @@ static void uc_wrap(void)
     advance(300);
 }
 
+/* Lists go round, set to All (display.wrap 2): Home, Settings and its pages, the menus, the Queue,
+ * and the lists the library's open go round as Albums does (a slow click past an end; a fast spin
+ * stops there). What's found as you look (Wi-Fi, Bluetooth, Radio, Podcasts), the questions and a
+ * song's Info hold at their ends all the same; so does a row being moved. Set to Library, only
+ * the library's lists as Home opens them (uc_wrap). The row in Settings > Interface: Off, Library,
+ * All, a press each. */
+/* The list shown: up from its first row, and down again: 1 it went round both ways (the last row,
+ * then the first), 0 it held at the first, -1 neither (or a list of one row) */
+static int uc_round(void)
+{
+    int n = 0;
+    uc_row(0);
+    if (!ui_list_state(NULL, &n, NULL) || n < 2 || uc_sel() != 0) return -1;
+    ui_key(UI_KEY_UP);
+    advance(300);
+    int up = uc_sel();
+    if (up == 0) return 0;
+    if (up != n - 1) return -1;
+    ui_key(UI_KEY_DOWN);
+    advance(300);
+    return uc_sel() == 0 ? 1 : -1;
+}
+
+/* From the list shown: the first of its rows (of forty) that opens a list of two rows or more, opened (1), or none (0) */
+static int uc_open_long(void)
+{
+    int n = 0, m = 0, depth = ui_list_state(NULL, &n, NULL);
+    for (int i = 0; i < n && i < 40; i++) {
+        uc_row(i);
+        ui_key(UI_KEY_OK);
+        advance(500);
+        if (ui_list_state(NULL, &m, NULL) == depth + 1 && m >= 2) return 1;
+        if (ui_list_state(NULL, NULL, NULL) > depth) {
+            ui_key(UI_KEY_BACK);
+            advance(500);
+        }
+    }
+    return 0;
+}
+
+static void uc_wrap_all(void)
+{
+    /* (not "themes": opening it reads the themes again, without the checks' own) */
+    static const char *const ROUND[] = {"home", "settings", "interface", "sound", "about", "homeedit", "quick",
+                                        "albums", "artists", "artistsongs", "tracks", "playlists", "folders",
+                                        "context", "albummenu", "queue"};
+    static const char *const HOLD[] = {"wifi", "bluetooth", "rdir", "rdirgenres", "podcasts", "podshow", "wifiask", "usbask", "info"};
+    /* (Library: only the library's lists as Home opens them) */
+    static const char *const LIB_ROUND[] = {"albums", "artists", "playlists", "folders"};
+    static const char *const LIB_HOLD[] = {"home", "settings", "interface", "tracks", "artistsongs", "context", "queue"};
+    /* (a playlist's songs: one made here, with two. The simulator's artists, genres and years have an album
+     * each, a list of one row, and its Folders has no folder inside: what those open is held to the same
+     * rule by "tracks", an album's songs, and "artistsongs", an artist's) */
+    static const char *const OPENS[] = {"playlists"};
+    int n = 0;
+    /* (two playlists of the checks' own, one of two songs: what else Playlists holds depends on the checks before) */
+    int64_t songs[2] = {-1, -1};
+    lib_list_t all;
+    if (library_list(g_lib, LIB_SONGS, 0, &all) > 0) {
+        for (int i = 0; i < 2 && i < all.n; i++) songs[i] = all.ids[i];
+        library_list_free(&all);
+    }
+    int64_t pa = library_playlist_create(g_lib, "Round A"), pb = library_playlist_create(g_lib, "Round B");
+    int added = pa > 0 ? library_playlist_add(g_lib, pa, songs, 2) : -9;
+    UCF(songs[0] > 0 && songs[1] > 0 && pa > 0 && pb > 0 && added == 0, "lists go round: songs %lld %lld, playlists %lld %lld, added %d",
+        (long long)songs[0], (long long)songs[1], (long long)pa, (long long)pb, added);
+    uc_wifi_hooks();                              /* (Wi-Fi's networks and Bluetooth's headphones, to have rows) */
+    ww_set(1, UI_WIFI_ON, "");
+    settings_set_int("display.wrap", 2);
+    for (size_t i = 0; i < sizeof OPENS / sizeof OPENS[0]; i++) {
+        ui_show(OPENS[i]);
+        advance(400);
+        int depth = ui_list_state(NULL, NULL, NULL);
+        UCF(uc_open_long() && ui_list_state(NULL, NULL, NULL) == depth + 1 && uc_round() == 1,
+            "lists go round, All: what %s opens (\"%s\")", OPENS[i], ui_test_title());
+    }
+    for (size_t i = 0; i < sizeof ROUND / sizeof ROUND[0]; i++) {
+        ui_show(ROUND[i]);
+        advance(400);
+        int r = uc_round();
+        UCF(r == 1, "lists go round, All: %s %d (of %d rows)", ROUND[i], r, (ui_list_state(NULL, &n, NULL), n));
+    }
+    for (size_t i = 0; i < sizeof HOLD / sizeof HOLD[0]; i++) {
+        ui_show(HOLD[i]);
+        advance(400);
+        int r = uc_round();
+        UCF(r == 0, "lists go round, All: %s should hold, %d (of %d rows)", HOLD[i], r, (ui_list_state(NULL, &n, NULL), n));
+    }
+    /* a fast spin in a short list stops at its end too, and a slow click after it goes round */
+    ui_show("settings");
+    advance(400);
+    uc_row(0);
+    UC(ui_list_state(NULL, &n, NULL) && n > 3);
+    for (int i = 0; i < n + 20; i++) {
+        ui_key(UI_KEY_DOWN);
+        advance(20);
+    }
+    UCF(uc_sel() == n - 1, "lists go round, All: Settings spun to %d of %d", uc_sel(), n);
+    advance(400);
+    ui_key(UI_KEY_DOWN);
+    advance(300);
+    UC(uc_sel() == 0);
+    /* a Home item being moved stops at the ends: it isn't taken round (the first one, up: nothing moves) */
+    ui_show("homeedit");
+    advance(400);
+    uc_row(0);
+    ui_key(UI_KEY_MENU);                          /* Move */
+    advance(300);
+    ui_key(UI_KEY_UP);
+    advance(300);
+    UCF(uc_sel() == 0, "lists go round, All: a Home item moved up from the first row is at %d", uc_sel());
+    ui_key(UI_KEY_BACK);                          /* (put down) */
+    advance(300);
+    ui_key(UI_KEY_UP);                            /* ...and not being moved, the list goes round */
+    advance(300);
+    UC(ui_list_state(NULL, &n, NULL) && uc_sel() == n - 1);
+    /* Home as tiles goes round as its rows do */
+    int tiles = uc_theme(UC_TILES);
+    UC(tiles >= 0);
+    if (tiles >= 0) {
+        ui_set_theme(tiles);
+        ui_show("home");
+        advance(400);
+        int r = uc_round();
+        UCF(ui_test_tiles(NULL, NULL, NULL) > 0 && r == 1, "lists go round, All: Home's tiles %d", r);
+        ui_set_theme(0);
+    }
+    /* Library: as it was */
+    settings_set_int("display.wrap", 1);
+    for (size_t i = 0; i < sizeof LIB_ROUND / sizeof LIB_ROUND[0]; i++) {
+        ui_show(LIB_ROUND[i]);
+        advance(400);
+        int r = uc_round();
+        UCF(r == 1, "lists go round, Library: %s %d", LIB_ROUND[i], r);
+    }
+    for (size_t i = 0; i < sizeof LIB_HOLD / sizeof LIB_HOLD[0]; i++) {
+        ui_show(LIB_HOLD[i]);
+        advance(400);
+        int r = uc_round();
+        UCF(r == 0, "lists go round, Library: %s should hold, %d", LIB_HOLD[i], r);
+    }
+    for (size_t i = 0; i < sizeof OPENS / sizeof OPENS[0]; i++) {
+        ui_show(OPENS[i]);
+        advance(400);
+        UCF(uc_open_long() && uc_round() == 0, "lists go round, Library: what %s opens should hold (\"%s\")", OPENS[i], ui_test_title());
+    }
+    /* the row: Library as shipped, then All, Off, Library, a press each */
+    ui_show("interface");
+    advance(400);
+    int row = ui_test_row("Lists go round");
+    UC(row >= 0);
+    if (row >= 0) {
+        static const char *const SAYS[] = {"All", "Off", "Library"};
+        static const int IS[] = {2, 0, 1};
+        uc_row(row);
+        UC(!strcmp(ui_test_row_meta(row), "Library"));
+        if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "lists-go-round");   /* (to look at it) */
+        for (int i = 0; i < 3; i++) {
+            ui_key(UI_KEY_OK);
+            advance(300);
+            UCF(!strcmp(ui_test_row_meta(row), SAYS[i]) && settings_get_int("display.wrap", -1) == IS[i],
+                "lists go round: the row says %s, the setting %d", ui_test_row_meta(row), settings_get_int("display.wrap", -1));
+        }
+    }
+    settings_set_int("display.wrap", UI_WRAP_DEFAULT);
+    library_playlist_delete(g_lib, pa);
+    library_playlist_delete(g_lib, pb);
+    ww_set(0, UI_WIFI_OFF, "");
+    ui_set_hooks(&g_hooks);
+    ui_show("home");
+    advance(300);
+}
+
 
 /* A theme's footer (Shell's) stays in front of the list: a forward slide brought the list
  * to the front, over it, and it was left hidden there (seen only for a moment as lists slid
@@ -6242,7 +6981,6 @@ static void uc_lyric_line(void)
     UC(ui_test_lyric_line(0) == NULL);           /* (Fathom's own: no line followed) */
 }
 
-static int frame(const char *dir, const char *name);   /* (below: a picture of the screen) */
 
 static lv_draw_buf_t *uc_screen(void);
 
@@ -7583,6 +8321,7 @@ static void uc_cf_status(void)
     if (pp < 0) return;
     cf_set_fetch(uc_cf_none);
     cf_set_mb_gap_ms(0);
+    cf_set_apple_gap_ms(0);
     UC(cf_start("uc-covers") == 0);
     for (int k = 0; k < 2; k++) {
         ui_set_theme(k ? pp : 0);
@@ -7600,6 +8339,921 @@ static void uc_cf_status(void)
     }
     cf_stop();
     ui_set_theme(0);
+    ui_show("home");
+    advance(400);
+}
+
+/* Artist info, from an artist's menu: its answer shows (the facts, an article longer than the
+ * screen, the credits: Wikipedia's licence on a line of its own, no picture's where there's no
+ * picture), the wheel scrolls it to its end and no further, Back is the list again; a lookup that
+ * couldn't be made says so and Play asks again; what was looked up once needs no network after */
+static int g_uc_ai_down, g_uc_ai_asked, g_uc_ai_wiki_down, g_uc_ai_nobody;   /* (nobody: of that name in Wikidata) */
+static int g_uc_al_none;               /* (an album's: MusicBrainz knows none of that title either) */
+static volatile int g_uc_ai_hold;      /* not answered yet: 1 its first question, 2 Wikipedia's, 3 MusicBrainz's first */
+static int g_uc_ai_album;              /* (an album is what's being looked up: MusicBrainz's album search is its own, not an artist's) */
+static int g_uc_ai_two;                /* (two of the name in Wikidata: the first has the album, the other is "Other Band") */
+static void uc_ai_held(int at, const volatile int *abort)
+{
+    for (int i = 0; i < 2000 && flag_get(&g_uc_ai_hold) == at && !flag_get(abort); i++) {
+        struct timespec ts = {0, 5 * 1000 * 1000L};
+        nanosleep(&ts, NULL);
+    }
+}
+
+static long uc_ai_fetch(const char *url, char *buf, size_t cap, const volatile int *abort)
+{
+    g_uc_ai_asked++;
+    if (g_uc_ai_down) return -1;
+    if (strstr(url, "generator=search")) uc_ai_held(1, abort);
+    if (strstr(url, "wikipedia.org")) uc_ai_held(2, abort);
+    if (strstr(url, "musicbrainz.org")) uc_ai_held(3, abort);
+    if (g_uc_ai_wiki_down && strstr(url, "wikipedia.org")) return -1;
+    /* an album's, Wikidata's way: one of that title, a studio album of 2003 that doesn't say who it's by */
+    if (strstr(url, "generator=search") && strstr(url, "P436")) {
+        char a[600];
+        sim_unquote(url, "haswbstatement:P436 ", a, sizeof a);
+        if (g_uc_ai_nobody) return snprintf(buf, cap, "{\"batchcomplete\":true}");
+        return snprintf(buf, cap, "{\"query\":{\"pages\":[{\"title\":\"Q42000010\",\"index\":1,\"entityterms\":{\"label\":[\"%s\"]}}]}}", a);
+    }
+    if (strstr(url, "props=claims") && strstr(url, "Q42000010"))
+        return snprintf(buf, cap, "{\"entities\":{\"Q42000010\":{\"labels\":{\"en\":{\"value\":\"Checked Album\"}},\"claims\":{"
+                                  "\"P31\":[{\"rank\":\"normal\",\"mainsnak\":{\"snaktype\":\"value\",\"datavalue\":{\"value\":{\"id\":\"Q42000011\"}}}}],"
+                                  "\"P7937\":[{\"rank\":\"normal\",\"mainsnak\":{\"snaktype\":\"value\",\"datavalue\":{\"value\":{\"id\":\"Q42000012\"}}}}],"
+                                  "\"P264\":[{\"rank\":\"normal\",\"mainsnak\":{\"snaktype\":\"value\",\"datavalue\":{\"value\":{\"id\":\"Q42000013\"}}}}],"
+                                  "\"P136\":[{\"rank\":\"normal\",\"mainsnak\":{\"snaktype\":\"value\",\"datavalue\":{\"value\":{\"id\":\"Q42000014\"}}}}],"
+                                  "\"P577\":[{\"rank\":\"normal\",\"mainsnak\":{\"snaktype\":\"value\",\"datavalue\":{\"value\":"
+                                  "{\"time\":\"+2003-11-03T00:00:00Z\",\"precision\":11}}}}]},"
+                                  "\"sitelinks\":{\"enwiki\":{\"title\":\"Checked Album\"}}}}}");
+    if (strstr(url, "props=labels") && strstr(url, "Q42000011"))
+        return snprintf(buf, cap, "{\"entities\":{\"Q42000011\":{\"labels\":{\"en\":{\"value\":\"album\"}}},"
+                                  "\"Q42000012\":{\"labels\":{\"en\":{\"value\":\"studio album\"}}},"
+                                  "\"Q42000013\":{\"labels\":{\"en\":{\"value\":\"Checked Records\"}}},"
+                                  "\"Q42000014\":{\"labels\":{\"en\":{\"value\":\"jazz\"}}}}}");
+    /* ...and MusicBrainz's, when Wikidata doesn't know it: a live album of 1999 */
+    if (g_uc_ai_album && strstr(url, "/release-group/?query=")) {
+        char t[600], a[600];
+        sim_unquote(url, "releasegroup:", t, sizeof t);
+        sim_unquote(url, "artist:", a, sizeof a);
+        if (g_uc_al_none) return snprintf(buf, cap, "{\"release-groups\":[]}");
+        return snprintf(buf, cap, "{\"release-groups\":[{\"id\":\"22222222-2222-4333-8444-555555555555\",\"title\":\"%s\","
+                                  "\"primary-type\":\"Album\",\"secondary-types\":[\"Live\"],\"first-release-date\":\"1999-05-01\","
+                                  "\"artist-credit\":[{\"name\":\"%s\",\"artist\":{\"id\":\"11111111-2222-4333-8444-555555555555\","
+                                  "\"name\":\"%s\"}}]}]}", t, a, a);
+    }
+    if (g_uc_ai_album && strstr(url, "/release-group/"))
+        return snprintf(buf, cap, "{\"id\":\"22222222-2222-4333-8444-555555555555\",\"genres\":[{\"name\":\"choro\",\"count\":3}],"
+                                  "\"relations\":[{\"type\":\"wikidata\",\"url\":{\"resource\":\"https://www.wikidata.org/wiki/Q42000001\"}}]}");
+    /* (two of the name: which of them has the album is asked; the first does) */
+    if (strstr(url, "generator=search") && strstr(url, "P175")) {
+        char a[600];
+        sim_unquote(url, "haswbstatement:P175=Q42000001 ", a, sizeof a);
+        if (!a[0]) return snprintf(buf, cap, "{\"batchcomplete\":true}");
+        return snprintf(buf, cap, "{\"query\":{\"pages\":[{\"title\":\"Q42000020\",\"index\":1,\"entityterms\":{\"label\":[\"%s\"]}}]}}", a);
+    }
+    /* Wikidata's way: one of that name, a band of Portugal's, with an article */
+    if (strstr(url, "generator=search")) {
+        char a[600];
+        sim_unquote(url, "haswbstatement:P434 ", a, sizeof a);
+        if (g_uc_ai_nobody) return snprintf(buf, cap, "{\"batchcomplete\":true}");
+        if (g_uc_ai_two)
+            return snprintf(buf, cap, "{\"query\":{\"pages\":[{\"title\":\"Q42000001\",\"index\":1,\"entityterms\":{\"label\":[\"%s\"]}},"
+                                      "{\"title\":\"Q42000005\",\"index\":2,\"entityterms\":{\"label\":[\"%s\"]}}]}}", a, a);
+        return snprintf(buf, cap, "{\"query\":{\"pages\":[{\"title\":\"Q42000001\",\"index\":1,\"entityterms\":{\"label\":[\"%s\"]}}]}}", a);
+    }
+    if (strstr(url, "props=claims") && strstr(url, "Q42000005"))
+        return snprintf(buf, cap, "{\"entities\":{\"Q42000005\":{\"labels\":{\"en\":{\"value\":\"Other Band\"}},\"claims\":{"
+                                  "\"P31\":[{\"rank\":\"normal\",\"mainsnak\":{\"snaktype\":\"value\",\"datavalue\":{\"value\":{\"id\":\"Q42000002\"}}}}]}}}}");
+    if (strstr(url, "props=claims"))
+        return snprintf(buf, cap, "{\"entities\":{\"Q42000001\":{\"labels\":{\"en\":{\"value\":\"Checked Band\"}},\"claims\":{"
+                                  "\"P31\":[{\"rank\":\"normal\",\"mainsnak\":{\"snaktype\":\"value\",\"datavalue\":{\"value\":{\"id\":\"Q42000002\"}}}}],"
+                                  "\"P495\":[{\"rank\":\"normal\",\"mainsnak\":{\"snaktype\":\"value\",\"datavalue\":{\"value\":{\"id\":\"Q42000003\"}}}}],"
+                                  "\"P571\":[{\"rank\":\"normal\",\"mainsnak\":{\"snaktype\":\"value\",\"datavalue\":{\"value\":"
+                                  "{\"time\":\"+1998-00-00T00:00:00Z\",\"precision\":9}}}}]},"
+                                  "\"sitelinks\":{\"enwiki\":{\"title\":\"Checked Band\"}}}}}");
+    if (strstr(url, "props=labels"))
+        return snprintf(buf, cap, "{\"entities\":{\"Q42000002\":{\"labels\":{\"en\":{\"value\":\"musical group\"}}},"
+                                  "\"Q42000003\":{\"labels\":{\"en\":{\"value\":\"Portugal\"}}}}}");
+    /* MusicBrainz's, when Wikidata knows nobody */
+    if (strstr(url, "/release-group/")) return snprintf(buf, cap, "{\"release-groups\":[]}");
+    if (strstr(url, "/artist/?query=")) {
+        char a[600];
+        sim_unquote(url, "artist:", a, sizeof a);
+        return snprintf(buf, cap, "{\"artists\":[{\"id\":\"11111111-2222-4333-8444-555555555555\",\"name\":\"%s\"}]}", a);
+    }
+    if (strstr(url, "musicbrainz.org"))
+        return snprintf(buf, cap, "{\"id\":\"11111111-2222-4333-8444-555555555555\",\"name\":\"Checked Band\",\"type\":\"Group\","
+                                  "\"area\":{\"name\":\"Portugal\"},\"life-span\":{\"begin\":\"1998\"},"
+                                  "\"genres\":[{\"name\":\"jazz\",\"count\":3}],\"relations\":[{\"type\":\"wikidata\","
+                                  "\"url\":{\"resource\":\"https://www.wikidata.org/wiki/Q42000001\"}}]}");
+    if (strstr(url, "wikidata.org"))
+        return snprintf(buf, cap, "{\"entities\":{\"Q42000001\":{\"sitelinks\":{\"enwiki\":{\"title\":\"Checked Band\"}}}}}");
+    int o = snprintf(buf, cap, "{\"query\":{\"pages\":[{\"title\":\"Checked Band\",\"extract\":\"");
+    for (int i = 0; i < 12; i++)
+        o += snprintf(buf + o, cap - (size_t)o, "Paragraph %d of a made-up article, long enough to need the wheel to read it all.%s",
+                      i + 1, i < 11 ? "\\n" : "");
+    return o + snprintf(buf + o, cap - (size_t)o, "\"}]}}");
+}
+
+/* (the lookup's worker goes by the real clock, the screen by the checks' own: both, till the screen says `want`) */
+static const char *uc_ai_wait(int want, int *st, int *max, int *pic)
+{
+    const char *t = NULL;
+    for (int i = 0; i < 500 && *st != want; i++) {
+        struct timespec ts = {0, 10 * 1000 * 1000L};
+        nanosleep(&ts, NULL);
+        ui_tick();                                 /* (the player's loop does: the lookup's answer is taken there) */
+        advance(100);
+        t = ui_test_ai(st, max, pic);
+    }
+    return t;
+}
+
+/* The line under "Looking..." once it says want (the worker's own time, as uc_ai_wait): 1, or 0 if it never does */
+static int uc_ai_note(const char *want)
+{
+    for (int i = 0; i < 500; i++) {
+        if (!strcmp(ui_test_ai_note(), want)) return 1;
+        struct timespec ts = {0, 10 * 1000 * 1000L};
+        nanosleep(&ts, NULL);
+        ui_tick();
+        advance(10);
+    }
+    return 0;
+}
+
+/* The screen's own menu. Look up again: asked afresh though it's kept (and
+ * with no network, what's kept is still there the next time). Not the right
+ * artist: the one shown is passed over; with nobody else of the name that is
+ * said, kept, and said at once the next time; Look up again from there starts
+ * over; with another of the name, that one is shown and kept. An album's the
+ * same, by its own words. Nothing in the menu while it's looking. */
+static void uc_ai_menu(void)
+{
+    int st = -9, max = 0, pic = -1, depth;
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    ui_show("artists");
+    advance(400);
+    depth = ui_list_state(NULL, NULL, NULL);
+    flag_set(&g_uc_ai_hold, 1);
+    UC(uc_menu("Artist info") == 0);
+    UC(uc_ai_note("Asking Wikidata who this is"));
+    ui_key(UI_KEY_MENU);                           /* looking: no menu */
+    advance(400);
+    UCF(ui_list_state(NULL, NULL, NULL) == depth + 1 && ui_test_ctx_row("Look up again") < 0, "a menu while looking: depth %d of %d",
+        ui_list_state(NULL, NULL, NULL), depth + 1);
+    flag_set(&g_uc_ai_hold, 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && !strcmp(ui_test_ai_text(0), "Checked Band"), "state %d, \"%s\"", st, ui_test_ai_text(0));
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    UCF(ui_test_ctx_row("Look up again") == 0 && ui_test_ctx_row("Not the right artist") == 1 && ui_test_ctx_row("Not the right album") < 0 &&
+        ui_list_state(NULL, NULL, NULL) == depth + 2, "the page's menu: rows %d %d, depth %d", ui_test_ctx_row("Look up again"),
+        ui_test_ctx_row("Not the right artist"), ui_list_state(NULL, NULL, NULL));
+    if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "artistinfo-menu");   /* (to look at it) */
+    ui_key(UI_KEY_MENU);                           /* (put away) */
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth + 1 && ui_test_ai(&st, NULL, NULL) && st == 1);
+    /* Look up again: asked, though it's kept */
+    g_uc_ai_asked = 0;
+    st = -9;
+    UC(uc_menu("Look up again") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && g_uc_ai_asked > 0 && ui_list_state(NULL, NULL, NULL) == depth + 1, "again: state %d, %d asked", st, g_uc_ai_asked);
+    /* ...with no network: it says so (Look up again alone in the menu then), and the next time has what was kept */
+    g_uc_ai_down = 1;
+    st = -9;
+    UC(uc_menu("Look up again") == 0);
+    uc_ai_wait(-2, &st, &max, &pic);
+    UC(st == -2);
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    UC(ui_test_ctx_row("Look up again") == 0 && ui_test_ctx_row("Not the right artist") < 0);
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    g_uc_ai_asked = 0;
+    st = -9;
+    UC(uc_menu("Artist info") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && g_uc_ai_asked == 0, "kept after a failed again: state %d, %d asked", st, g_uc_ai_asked);
+    g_uc_ai_down = 0;
+    /* Not the right artist, and there's nobody else of the name: said, with how to start over */
+    st = -9;
+    UC(uc_menu("Not the right artist") == 0);
+    uc_ai_wait(-3, &st, &max, &pic);
+    UCF(st == -3 && !strcmp(ui_test_ai_note(), "Nobody else of this name was found"), "not this one: state %d, \"%s\"", st, ui_test_ai_note());
+    UC(!ui_test_raw_key());
+    if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "artistinfo-nobody-else");   /* (to look at it) */
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    /* ...kept: the next time says it at once, the network there or not */
+    g_uc_ai_down = 1;
+    g_uc_ai_asked = 0;
+    st = -9;
+    UC(uc_menu("Artist info") == 0);
+    uc_ai_wait(-3, &st, &max, &pic);
+    UCF(st == -3 && g_uc_ai_asked == 0 && !strcmp(ui_test_ai_note(), "Nobody else of this name was found"), "nobody else, kept: state %d, %d asked",
+        st, g_uc_ai_asked);
+    g_uc_ai_down = 0;
+    /* ...Look up again from there: from the start, the first of the name again */
+    st = -9;
+    UC(uc_menu("Look up again") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && !strcmp(ui_test_ai_text(0), "Checked Band"), "from the start: state %d, \"%s\"", st, ui_test_ai_text(0));
+    /* two of the name: not the first, the other, which is what's kept from then on */
+    g_uc_ai_two = 1;
+    st = -9;
+    UC(uc_menu("Not the right artist") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && !strcmp(ui_test_ai_text(0), "Other Band"), "the other of the name: state %d, \"%s\"", st, ui_test_ai_text(0));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    g_uc_ai_down = 1;
+    st = -9;
+    UC(uc_menu("Artist info") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && !strcmp(ui_test_ai_text(0), "Other Band"), "the other, kept: state %d, \"%s\"", st, ui_test_ai_text(0));
+    g_uc_ai_down = 0;
+    g_uc_ai_two = 0;
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth);
+    /* an album: Not the right album; MusicBrainz has another of the title (a live one); not that either: none */
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    g_uc_ai_album = 1;
+    ui_show("albums");
+    advance(400);
+    depth = ui_list_state(NULL, NULL, NULL);
+    st = -9;
+    UC(uc_menu("Album info") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UC(st == 1 && strstr(ui_test_ai_text(1), "Studio album\n2003"));
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    UC(ui_test_ctx_row("Look up again") == 0 && ui_test_ctx_row("Not the right album") == 1 && ui_test_ctx_row("Not the right artist") < 0);
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    st = -9;
+    UC(uc_menu("Not the right album") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && strstr(ui_test_ai_text(1), "Live album\n1999"), "the other album: state %d, \"%s\"", st, ui_test_ai_text(1));
+    st = -9;
+    UC(uc_menu("Not the right album") == 0);
+    uc_ai_wait(-3, &st, &max, &pic);
+    UCF(st == -3 && !strcmp(ui_test_ai_note(), "No other album of this name was found"), "no other album: state %d, \"%s\"", st, ui_test_ai_note());
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth);
+    g_uc_ai_album = 0;
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+}
+
+/* Artist info and Album info asked for without Wi-Fi: the page opens all the
+ * same and waits for Wi-Fi itself. Off: "Turn on Wi-Fi?", and at Turn on the
+ * page at once, saying it waits, then the lookup once Wi-Fi has connected
+ * (Not now: nothing). Still joining: the page at once, with no question.
+ * Left meanwhile: nothing is asked, nothing opens. Never connected: said on
+ * the page, where <Play> tries again. From Now Playing's menu: the page over
+ * it, and <Back> is Now Playing. The page's own Look up again waits the same
+ * way. (At first the page opened only once Wi-Fi had connected, and the list
+ * was shown meanwhile: the owner, "it's not clear that it will load".) */
+static const char *uc_ai_now(int *st)
+{
+    ui_tick();
+    advance(200);
+    return ui_test_ai(st, NULL, NULL);
+}
+
+static void uc_ai_wifi(void)
+{
+    int st = -9, max = 0, pic = -1, depth, wakes;
+    const char *t;
+    ui_hooks_t hooks = g_hooks;
+    hooks.wifi_state = ww_state;
+    hooks.wifi_networks = ww_networks;
+    hooks.wifi_do = ww_do;
+    hooks.wifi_wake = ww_wake;
+    hooks.radio_ready = ww_ready;
+    ui_set_hooks(&hooks);
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    /* off: asked; Turn on: the page at once, waiting, nothing asked of the network yet */
+    ww_set(0, UI_WIFI_OFF, "");
+    g_ww.toggles = 0;
+    g_uc_ai_asked = 0;
+    ui_show("artists");
+    advance(400);
+    depth = ui_list_state(NULL, NULL, NULL);
+    UC(uc_menu("Artist info") == 0);
+    UCF(ui_list_state(NULL, NULL, NULL) == depth + 1 && ui_test_row("Turn on Wi-Fi") == 0, "asked: depth %d of %d", ui_list_state(NULL, NULL, NULL),
+        depth + 1);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    t = uc_ai_now(&st);
+    UCF(g_ww.toggles == 1 && ui_list_state(NULL, NULL, NULL) == depth + 1 && st == -4 && t && !strcmp(t, "Waiting for Wi-Fi") &&
+        !strcmp(ui_test_ai_note(), "Looked up once it has connected") && g_uc_ai_asked == 0 && !ui_test_toast(),
+        "at Turn on: depth %d of %d, state %d, \"%s\", %d asked", ui_list_state(NULL, NULL, NULL), depth + 1, st, t ? t : "", g_uc_ai_asked);
+    if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "artistinfo-wifi");   /* (to look at it) */
+    ui_key(UI_KEY_MENU);                           /* (waiting: no menu) */
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth + 1);
+    ww_set(0, UI_WIFI_OFF, "Starting");            /* (as the device goes: starting, on, connected) */
+    ww_set(1, UI_WIFI_ON, "");
+    uc_ai_now(&st);
+    UC(st == -4 && g_uc_ai_asked == 0);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && ui_list_state(NULL, NULL, NULL) == depth + 1 && !strcmp(ui_test_ai_text(0), "Checked Band") && g_uc_ai_asked > 0,
+        "after Turn on: state %d, depth %d of %d", st, ui_list_state(NULL, NULL, NULL), depth + 1);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth);
+    /* ...Not now: nothing opens, then or later */
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    ww_set(0, UI_WIFI_OFF, "");
+    g_uc_ai_asked = 0;
+    UC(uc_menu("Artist info") == 0);
+    uc_row(1);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    advance(400);
+    ui_tick();
+    UC(g_ww.toggles == 1 && ui_list_state(NULL, NULL, NULL) == depth && g_uc_ai_asked == 0);
+    /* still joining: no question; the page at once, waiting, Wi-Fi told to look; an album's the same way */
+    ww_set(1, UI_WIFI_ON, "");
+    g_uc_ai_album = 1;
+    ui_show("albums");
+    advance(400);
+    depth = ui_list_state(NULL, NULL, NULL);
+    wakes = g_ww.wakes;
+    UC(uc_menu("Album info") == 0);
+    t = uc_ai_now(&st);
+    UCF(ui_list_state(NULL, NULL, NULL) == depth + 1 && g_ww.wakes == wakes + 1 && st == -4 && t && !strcmp(t, "Waiting for Wi-Fi") && !ui_test_toast(),
+        "joining: depth %d of %d, state %d", ui_list_state(NULL, NULL, NULL), depth + 1, st);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && ui_list_state(NULL, NULL, NULL) == depth + 1 && strstr(ui_test_ai_text(1), "Studio album"), "album after joining: state %d", st);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    /* ...left while it waits: nothing is asked when Wi-Fi connects, and nothing opens */
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    ww_set(1, UI_WIFI_ON, "");
+    g_uc_ai_asked = 0;
+    UC(uc_menu("Album info") == 0);
+    uc_ai_now(&st);
+    UC(st == -4);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    ui_tick();
+    advance(600);
+    ui_tick();
+    UC(ui_list_state(NULL, NULL, NULL) == depth && g_uc_ai_asked == 0);
+    /* ...never connected: said on the page after 45 s; <Menu> has Look up again; <Play> waits again, and asks when it's there */
+    ww_set(1, UI_WIFI_ON, "");
+    UC(uc_menu("Album info") == 0);
+    uc_ai_now(&st);
+    UC(st == -4);
+    g_fake_ms += 46000;
+    t = uc_ai_now(&st);
+    UCF(st == -5 && t && !strcmp(t, "Couldn't look it up") && !strcmp(ui_test_ai_note(), "Couldn't connect: Settings > Wi-Fi") && g_uc_ai_asked == 0,
+        "never connected: state %d, \"%s\", \"%s\"", st, t ? t : "", ui_test_ai_note());
+    ww_set(1, UI_WIFI_CONNECTED, "");              /* (connected later: nothing by itself, it has said it gave up) */
+    uc_ai_now(&st);
+    UC(st == -5 && g_uc_ai_asked == 0);
+    ww_set(1, UI_WIFI_ON, "");
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    UC(ui_test_ctx_row("Look up again") == 0 && ui_test_ctx_row("Not the right album") < 0);
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    ui_key(UI_KEY_OK);                             /* <Play> tries again: waiting again */
+    uc_ai_now(&st);
+    UC(st == -4 && ui_list_state(NULL, NULL, NULL) == depth + 1);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && strstr(ui_test_ai_text(1), "Studio album"), "tried again: state %d", st);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    /* ...and <Play> there with Wi-Fi turned off since: asked, over the page; Turn on: the page, waiting */
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    ww_set(1, UI_WIFI_ON, "");
+    UC(uc_menu("Album info") == 0);
+    g_fake_ms += 46000;
+    uc_ai_now(&st);
+    UC(st == -5);
+    ww_set(0, UI_WIFI_OFF, "");
+    ui_key(UI_KEY_OK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth + 2 && ui_test_row("Turn on Wi-Fi") == 0);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    uc_ai_now(&st);
+    UC(g_ww.toggles == 2 && ui_list_state(NULL, NULL, NULL) == depth + 1 && st == -4);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    uc_ai_wait(1, &st, &max, &pic);
+    UC(st == 1);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth);
+    g_uc_ai_album = 0;
+    /* from Now Playing's menu, joining: the page over it, waiting; <Back> is Now Playing */
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    uc_cue(0);
+    ui_show("nowplaying");
+    advance(400);
+    ww_set(1, UI_WIFI_ON, "");
+    UC(uc_menu("Artist info") == 0);
+    uc_ai_now(&st);
+    UC(ui_list_state(NULL, NULL, NULL) > 0 && st == -4);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && ui_list_state(NULL, NULL, NULL) > 0, "from Now Playing, joining: state %d, depth %d", st, ui_list_state(NULL, NULL, NULL));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0);
+    /* ...and off: asked over Now Playing; Turn on: the page over it, waiting, then looked up; <Back> is Now Playing */
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    ww_set(0, UI_WIFI_OFF, "");
+    UC(uc_menu("Artist info") == 0);
+    UC(ui_list_state(NULL, NULL, NULL) > 0 && ui_test_row("Turn on Wi-Fi") == 0);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    t = uc_ai_now(&st);
+    UCF(ui_list_state(NULL, NULL, NULL) > 0 && g_ww.toggles == 3 && st == -4 && t && !strcmp(t, "Waiting for Wi-Fi"),
+        "from Now Playing, Turn on: depth %d, state %d", ui_list_state(NULL, NULL, NULL), st);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && ui_list_state(NULL, NULL, NULL) > 0, "from Now Playing, off: state %d, depth %d", st, ui_list_state(NULL, NULL, NULL));
+    /* ...Not now there: Now Playing again, and nothing later */
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0);
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    ww_set(0, UI_WIFI_OFF, "");
+    UC(uc_menu("Artist info") == 0);
+    uc_row(1);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0 && g_ww.toggles == 3);
+    /* the page's own Look up again, the network gone meanwhile: the page waits, then asks */
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    st = -9;
+    UC(uc_menu("Artist info") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UC(st == 1);
+    ww_set(1, UI_WIFI_ON, "");
+    g_uc_ai_asked = 0;
+    UC(uc_menu("Look up again") == 0);
+    uc_ai_now(&st);
+    UC(g_uc_ai_asked == 0 && st == -4);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && g_uc_ai_asked > 0, "again after joining: state %d, %d asked", st, g_uc_ai_asked);
+    /* ...and Not the right artist with Wi-Fi off: asked; Turn on; the one shown is passed over once it's there */
+    ww_set(0, UI_WIFI_OFF, "");
+    UC(uc_menu("Not the right artist") == 0);
+    UC(ui_test_row("Turn on Wi-Fi") == 0);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    uc_ai_now(&st);
+    UC(st == -4);
+    ww_set(1, UI_WIFI_CONNECTED, "");
+    uc_ai_wait(-3, &st, &max, &pic);
+    UCF(st == -3 && !strcmp(ui_test_ai_note(), "Nobody else of this name was found"), "not this one after Turn on: state %d, \"%s\"", st, ui_test_ai_note());
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0);
+    ww_set(0, UI_WIFI_OFF, "");
+    ui_set_hooks(&g_hooks);
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+}
+
+/* Album info, the same screen about an album: from an album's menu (after
+ * Artist info), a song's and Now Playing's; the album's title as the library
+ * has it, what it is and its year, its label and its songs here, the
+ * article's credit and no picture's (the cover is the library's own); kept
+ * once looked up; MusicBrainz when Wikidata doesn't know it, and "Nothing
+ * found" when neither does; <Back> is where it was asked from */
+static void uc_album_info(void)
+{
+    int st = -9, max = 0, pic = -1, depth;
+    const char *t = NULL;
+    char title[256] = "";
+    g_uc_ai_album = 1;
+    ui_show("albums");
+    advance(400);
+    depth = ui_list_state(NULL, NULL, NULL);
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    UC(ui_test_ctx_row("Album info") > 0 && ui_test_ctx_row("Album info") == ui_test_ctx_row("Artist info") + 1);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(uc_menu("Album info") == 0);
+    t = uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && ui_list_state(NULL, NULL, NULL) == depth + 1, "state %d, depth %d of %d", st, ui_list_state(NULL, NULL, NULL), depth + 1);
+    UCF(t && strstr(t, "Text: Wikipedia, \xe2\x80\x9c" "Checked Album\xe2\x80\x9d\nCC BY-SA 4.0\n") && strstr(t, "Facts: Wikidata") &&
+        !strstr(t, "Picture"), "credits: %s", t ? t : "(none)");
+    snprintf(title, sizeof title, "%s", ui_test_ai_text(0));
+    UCF(title[0] && strcmp(title, "Checked Album") && strstr(ui_test_ai_text(1), "Studio album\n2003"),
+        "title \"%s\", facts \"%s\"", title, ui_test_ai_text(1));
+    UCF(strstr(ui_test_ai_text(2), "Genres: jazz\nLabel: Checked Records\nOn this player: "), "more: %s", ui_test_ai_text(2));
+    if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "albuminfo");   /* (to look at it) */
+    for (int i = 0; i < 200; i++) ui_key(UI_KEY_DOWN);
+    advance(200);
+    UC(max > 0 && ui_test_ai_scroll() == max);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth && ui_test_ai(&st, NULL, NULL) && st == -9);
+    /* again, the network gone: from what was kept, nothing asked; and its
+     * artist's own page is still theirs (an album's kept answer isn't an artist's) */
+    g_uc_ai_down = 1;
+    g_uc_ai_asked = 0;
+    st = -9;
+    UC(uc_menu("Album info") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UC(st == 1 && g_uc_ai_asked == 0 && !strcmp(ui_test_ai_text(0), title));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    g_uc_ai_down = 0;
+    st = -9;
+    UC(uc_menu("Artist info") == 0);
+    t = uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && !strcmp(ui_test_ai_text(0), "Checked Band") && strstr(ui_test_ai_text(2), "album"), "artist after album: \"%s\"",
+        ui_test_ai_text(0));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    /* Wikidata doesn't know it: MusicBrainz is asked, which is said, and whose facts they are then */
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    g_uc_ai_nobody = 1;
+    flag_set(&g_uc_ai_hold, 3);
+    st = -9;
+    UC(uc_menu("Album info") == 0);
+    UC(uc_ai_note("Asking MusicBrainz about this album"));
+    flag_set(&g_uc_ai_hold, 0);
+    t = uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && t && strstr(t, "Facts: MusicBrainz") && strstr(ui_test_ai_text(1), "Live album\n1999") &&
+        strstr(ui_test_ai_text(2), "Genres: choro"), "by MusicBrainz: state %d, facts \"%s\"", st, ui_test_ai_text(1));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    /* ...and neither knows it: said, and <Back> ends it */
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    g_uc_al_none = 1;
+    st = -9;
+    UC(uc_menu("Album info") == 0);
+    t = uc_ai_wait(-3, &st, &max, &pic);
+    UC(st == -3 && t && !strcmp(t, "Nothing found") && !strcmp(ui_test_ai_note(), "No album of this name was found"));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth);
+    g_uc_al_none = g_uc_ai_nobody = 0;
+    /* from a song's menu in its list, and from Now Playing's: after Artist info; <Back> is Now Playing again */
+    ui_show("songs");
+    advance(400);
+    depth = ui_list_state(NULL, NULL, NULL);
+    st = -9;
+    UC(uc_menu("Album info") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && ui_list_state(NULL, NULL, NULL) == depth + 1, "songs: state %d", st);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == depth);
+    uc_cue(0);
+    ui_show("nowplaying");
+    advance(400);
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    UC(ui_test_ctx_row("Album info") == ui_test_ctx_row("Artist info") + 1 && ui_test_ctx_row("Artist info") == ui_test_ctx_row("Info") + 1);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    st = -9;
+    UC(uc_menu("Album info") == 0);
+    uc_ai_wait(1, &st, &max, &pic);
+    UCF(st == 1 && ui_list_state(NULL, NULL, NULL) > 0, "now playing: state %d, depth %d", st, ui_list_state(NULL, NULL, NULL));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_list_state(NULL, NULL, NULL) == 0);      /* Now Playing again */
+    g_uc_ai_album = 0;
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+}
+
+/* Scrobbling's services, stood in for: Libre.fm's token at once, the session
+ * once the check has "allowed" it on its phone; ListenBrainz's token taken
+ * when it's the check's; plays and now playing taken */
+#define SIM_LB_TOKEN "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"
+static volatile int g_sim_scrob_allow, g_sim_scrob_np;
+static long sim_scrob_post(const char *url, const char *headers, const char *type, const char *body, char *buf, size_t cap,
+                           const volatile int *abort, int *status)
+{
+    (void)type;
+    (void)abort;
+    *status = 200;
+    if (strstr(url, "/validate-token"))
+        return headers && strstr(headers, "Authorization: Token " SIM_LB_TOKEN)
+                   ? snprintf(buf, cap, "{\"code\":200,\"message\":\"Token valid.\",\"valid\":true,\"user_name\":\"brainz\"}")
+                   : snprintf(buf, cap, "{\"code\":200,\"message\":\"Token invalid.\",\"valid\":false}");
+    if (strstr(url, "/submit-listens")) return snprintf(buf, cap, "{\"status\":\"ok\"}");
+    const char *form = body ? body : "";
+    if (strstr(form, "method=auth.getToken")) return snprintf(buf, cap, "{\"token\":\"t0k3n\"}");
+    if (strstr(form, "method=auth.getSession"))
+        return flag_get(&g_sim_scrob_allow) ? snprintf(buf, cap, "{\"session\":{\"name\":\"listener\",\"key\":\"k3y\"}}")
+                                            : snprintf(buf, cap, "{\"error\":14,\"message\":\"not yet\"}");
+    if (strstr(form, "method=track.updateNowPlaying")) {
+        flag_set(&g_sim_scrob_np, flag_get(&g_sim_scrob_np) + 1);
+        return snprintf(buf, cap, "{\"nowplaying\":{}}");
+    }
+    if (strstr(form, "method=track.scrobble")) return snprintf(buf, cap, "{\"scrobbles\":{}}");
+    *status = 400;
+    return -1;
+}
+static int sim_scrob_net(void) { return 1; }
+/* (its worker waits in real time, the screen in the checks' own: a little of each) */
+static void uc_scrob_step(void)
+{
+    usleep(20000);
+    advance(250);
+    ui_tick_1s();                                 /* (the device's, once a second: sign-in followed, sessions kept) */
+}
+
+static void top_frame(const char *dir, const char *name);   /* (below) */
+/* Settings > Library > Scrobbling: Libre.fm signed in to by its QR code (the
+ * screen's code, then the session kept in the settings, the row saying who),
+ * a sign-in given up with <Back>, and signing out with two presses */
+static void uc_scrobble(void)
+{
+    flag_set(&g_sim_scrob_allow, 0);
+    scrob_set_waits(30000, 120000, 100);
+    scrob_set_post(sim_scrob_post);
+    {
+        const char *db = getenv("FATHOM_SIM_DB");   /* (the checks' library, in their scratch folder) */
+        ui_scrobble_start(".", db && *db ? db : DB_PATH, sim_scrob_net, NULL);
+    }
+    settings_set("scrobble.librefm.user", "");
+    settings_set("scrobble.librefm.session", "");
+    ui_show("scrobble");
+    advance(400);
+    int row = ui_test_row("Libre.fm");
+    UCF(row == 1 && !strcmp(ui_test_row_meta(row), "Sign in"), "scrobbling: row %d, \"%s\"", row, row >= 0 ? ui_test_row_meta(row) : "");
+    UC(ui_test_row("Waiting to be sent") < 0);
+    if (row < 0) return;
+    uc_row(row);
+    ui_key(UI_KEY_OK);
+    int qr = -1;
+    for (int g = 0; g < 100 && (qr = ui_test_scrobble_qr()) <= 0; g++) uc_scrob_step();
+    UCF(qr >= 120 && qr <= 240, "scrobbling: the QR code is %d px", qr);
+    UC(!strcmp(ui_test_row_meta(row), "Signing in"));
+    if (getenv("FATHOM_SIM_GOTO_SHOT")) top_frame(getenv("FATHOM_SIM_GOTO_SHOT"), "scrobble-qr");   /* (to look at it: over the screens) */
+    /* <Back>: given up, nothing kept */
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_test_scrobble_qr() == -1 && !strcmp(ui_test_row_meta(row), "Sign in") && ui_list_state(NULL, NULL, NULL) == 4);
+    /* again, and allowed on the phone */
+    ui_key(UI_KEY_OK);
+    for (int g = 0; g < 100 && ui_test_scrobble_qr() <= 0; g++) uc_scrob_step();
+    flag_set(&g_sim_scrob_allow, 1);
+    for (int g = 0; g < 100 && ui_test_scrobble_qr() != -1; g++) uc_scrob_step();
+    uc_scrob_step();
+    const char *t = ui_test_toast();
+    UCF(ui_test_scrobble_qr() == -1 && t && !strcmp(t, "Signed in as listener"), "scrobbling: toast \"%s\"", t ? t : "");
+    UCF(!strcmp(ui_test_row_meta(row), "listener"), "scrobbling: the row says \"%s\"", ui_test_row_meta(row));
+    UC(!strcmp(settings_get("scrobble.librefm.user", ""), "listener") && !strcmp(settings_get("scrobble.librefm.session", ""), "k3y"));
+    UC(ui_test_row("Waiting to be sent") == 2);
+    if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "scrobble-on");   /* (to look at it) */
+    /* Library's row says where they go */
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    int lr = ui_test_row("Scrobbling");
+    UCF(lr >= 0 && !strcmp(ui_test_row_meta(lr), "Libre.fm") && ui_test_row_arrow(lr) == 1, "scrobbling: Library's row %d", lr);
+    ui_key(UI_KEY_OK);
+    advance(400);
+    /* signing out: twice */
+    uc_row(row);
+    ui_key(UI_KEY_OK);
+    advance(300);
+    t = ui_test_toast();
+    UC(t && !strcmp(t, "Press again to sign out") && !strcmp(ui_test_row_meta(row), "listener"));
+    ui_key(UI_KEY_OK);
+    advance(1200);
+    UCF(!strcmp(ui_test_row_meta(row), "Sign in") && !settings_get("scrobble.librefm.session", "")[0], "scrobbling: signed out, \"%s\"",
+        ui_test_row_meta(row));
+    UC(ui_test_row("Waiting to be sent") < 0);
+    /* a sign-in that has run out (a session kept, a new sign-in given up): Menu has Sign in again and Sign out,
+     * which takes two presses */
+    settings_set("scrobble.librefm.user", "listener");
+    settings_set("scrobble.librefm.session", "k3y");
+    scrob_set_session(SCROB_LIBREFM, "listener", "k3y");
+    UC(scrob_sign_in(SCROB_LIBREFM, NULL) == 0);
+    scrob_sign_in_cancel(SCROB_LIBREFM);
+    uc_scrob_step();
+    advance(400);
+    UCF(!strcmp(ui_test_row_meta(row), "Sign in again"), "scrobbling: run out, \"%s\"", ui_test_row_meta(row));
+    uc_row(row);
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    int out = ui_test_ctx_row("Sign out");
+    UCF(ui_test_ctx_row("Sign in again") == 0 && out == 1, "scrobbling: run out, its menu: sign out at %d", out);
+    if (out == 1) {
+        uc_row(out);
+        ui_key(UI_KEY_OK);
+        advance(300);
+        t = ui_test_toast();
+        UC(t && !strcmp(t, "Press again to sign out") && !strcmp(settings_get("scrobble.librefm.session", ""), "k3y"));
+        ui_key(UI_KEY_OK);
+        advance(1200);
+        UCF(!strcmp(ui_test_row_meta(row), "Sign in") && !settings_get("scrobble.librefm.session", "")[0] &&
+            ui_list_state(NULL, NULL, NULL) == 4, "scrobbling: run out, signed out from its menu, \"%s\"", ui_test_row_meta(row));
+    }
+    /* ListenBrainz: no file, a file without a token, a wrong one, then the user's own */
+    settings_set("scrobble.listenbrainz.user", "");
+    settings_set("scrobble.listenbrainz.token", "");
+    if (remove("listenbrainz.txt") != 0 && errno != ENOENT) g_uc_bad++;
+    int lb = ui_test_row("ListenBrainz");
+    UCF(lb == 0 && !strcmp(ui_test_row_meta(lb), "Set up"), "ListenBrainz: row %d \"%s\"", lb, lb >= 0 ? ui_test_row_meta(lb) : "");
+    if (lb == 0) {
+        static const char *const FILES[] = {NULL, "my token is here\n", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n",
+                                            "  " SIM_LB_TOKEN "  \n"};
+        static const char *const SAYS[] = {"Put your token in fathom/listenbrainz.txt first", "No token in fathom/listenbrainz.txt",
+                                           "ListenBrainz didn't accept the token", "Signed in as brainz"};
+        uc_row(lb);
+        for (int f = 0; f < 4; f++) {
+            if (FILES[f]) {
+                FILE *o = fopen("listenbrainz.txt", "w");
+                if (!o || fputs(FILES[f], o) < 0) g_uc_bad++;
+                if (o) fclose(o);
+            }
+            ui_key(UI_KEY_OK);
+            advance(200);
+            if (f >= 2)
+                for (int g = 0; g < 100 && strcmp(ui_test_row_meta(lb), "Checking") == 0; g++) uc_scrob_step();
+            uc_scrob_step();
+            t = ui_test_toast();
+            UCF(t && !strcmp(t, SAYS[f]), "ListenBrainz, file %d: toast \"%s\"", f, t ? t : "");
+            advance(3500);
+        }
+        UCF(!strcmp(ui_test_row_meta(lb), "brainz") && !strcmp(settings_get("scrobble.listenbrainz.token", ""), SIM_LB_TOKEN) &&
+            ui_test_row("Waiting to be sent") == 2, "ListenBrainz: signed in, \"%s\"", ui_test_row_meta(lb));
+        if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "scrobble-lb");   /* (to look at it) */
+        ui_key(UI_KEY_OK);
+        advance(300);
+        ui_key(UI_KEY_OK);
+        advance(1200);
+        UC(!strcmp(ui_test_row_meta(lb), "Set up") && !settings_get("scrobble.listenbrainz.token", "")[0]);
+    }
+    if (remove("listenbrainz.txt") != 0) g_uc_bad++;
+    UC(scrob_stop_wait(3000) == 1);
+    scrob_set_waits(30000, 120000, 4000);
+    ui_show("home");
+    advance(300);
+}
+
+static void uc_artist_info(void)
+{
+    int st = -9, max = 0, pic = -1, n = 0, sel = -1;
+    const char *t = NULL;
+    ai_set_fetch(uc_ai_fetch);
+    ai_set_retry_ms(10);
+    cf_set_mb_gap_ms(0);
+    cf_set_apple_gap_ms(0);
+    UC(ai_start("uc-artists") == 0);
+    ui_set_theme(0);
+    /* no network: it says so, and Play asks again (answered, then) */
+    g_uc_ai_down = 1;
+    ui_show("artists");
+    advance(400);
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    int row = ui_test_ctx_row("Artist info");
+    ui_list_state(&sel, &n, NULL);
+    UC(row == n - 1 && row > 0);
+    for (int i = 0; i < row; i++) ui_key(UI_KEY_DOWN);
+    ui_key(UI_KEY_OK);
+    t = uc_ai_wait(-2, &st, &max, &pic);
+    UC(st == -2 && t && !strcmp(t, "Couldn't look it up"));
+    g_uc_ai_down = 0;
+    ui_key(UI_KEY_OK);
+    t = uc_ai_wait(1, &st, &max, &pic);
+    UC(st == 1 && pic == 0 && max > 200);
+    UC(t && strstr(t, "Text: Wikipedia, \xe2\x80\x9c" "Checked Band\xe2\x80\x9d\nCC BY-SA 4.0\n") && strstr(t, "Facts: Wikidata") &&
+       !strstr(t, "Picture"));
+    /* the wheel: down to its end and no further, up to its top */
+    for (int i = 0; i < 200; i++) ui_key(UI_KEY_DOWN);
+    advance(200);
+    UC(ui_test_ai_scroll() == max);
+    for (int i = 0; i < 200; i++) ui_key(UI_KEY_UP);
+    advance(200);
+    UC(ui_test_ai_scroll() == 0);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    UC(ui_test_row("Artist info") < 0 && ui_list_state(&sel, &n, NULL) && n > 0 && ui_test_ai(&st, NULL, NULL) && st == -9);
+    /* again, the network gone: from what was kept, nothing asked */
+    g_uc_ai_down = 1;
+    g_uc_ai_asked = 0;
+    st = -9;
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    for (int i = 0; i < row; i++) ui_key(UI_KEY_DOWN);
+    ui_key(UI_KEY_OK);
+    uc_ai_wait(1, &st, &max, &pic);
+    UC(st == 1 && g_uc_ai_asked == 0);
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    g_uc_ai_down = 0;
+    /* asked afresh (nothing kept): what it's at is said under "Looking...";
+     * Wikipedia not answering is said where the article's credit would be, and
+     * that answer isn't kept: the next time asks again, and has the article */
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    flag_set(&g_uc_ai_hold, 1);
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    for (int i = 0; i < row; i++) ui_key(UI_KEY_DOWN);
+    ui_key(UI_KEY_OK);
+    UC(uc_ai_note("Asking Wikidata who this is"));
+    if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "artistinfo-asking");   /* (to look at it) */
+    flag_set(&g_uc_ai_hold, 2);
+    UC(uc_ai_note("Reading Wikipedia"));
+    g_uc_ai_wiki_down = 1;
+    flag_set(&g_uc_ai_hold, 0);
+    st = -9;
+    t = uc_ai_wait(1, &st, &max, &pic);
+    UC(st == 1 && t && strstr(t, "Wikipedia didn't answer: open this again later\n") && !strstr(t, "Text:") &&
+       strstr(t, "Facts: Wikidata"));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    g_uc_ai_wiki_down = 0;
+    g_uc_ai_asked = 0;
+    st = -9;
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    for (int i = 0; i < row; i++) ui_key(UI_KEY_DOWN);
+    ui_key(UI_KEY_OK);
+    t = uc_ai_wait(1, &st, &max, &pic);
+    UC(st == 1 && g_uc_ai_asked > 0 && t && strstr(t, "Text: Wikipedia, "));
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    /* Wikidata knows nobody of that name: MusicBrainz is asked, which is said, and whose facts they are then */
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    g_uc_ai_nobody = 1;
+    flag_set(&g_uc_ai_hold, 3);
+    ui_key(UI_KEY_MENU);
+    advance(400);
+    for (int i = 0; i < row; i++) ui_key(UI_KEY_DOWN);
+    ui_key(UI_KEY_OK);
+    UC(uc_ai_note("Asking MusicBrainz who this is"));
+    flag_set(&g_uc_ai_hold, 0);
+    st = -9;
+    t = uc_ai_wait(1, &st, &max, &pic);
+    UC(st == 1 && t && strstr(t, "Text: Wikipedia, ") && strstr(t, "Facts: MusicBrainz"));
+    g_uc_ai_nobody = 0;
+    ui_key(UI_KEY_BACK);
+    advance(400);
+    if (system("rm -f uc-artists/*.txt") != 0) g_uc_bad++;
+    /* From an album's menu (its artist) and a song's (who it is by), in their
+     * lists, and from Now Playing's: the same screen, and <Back> is where it
+     * was asked from (Now Playing again, not the lists under it) */
+    {
+        static const char *const FROM[] = {"albums", "songs"};
+        for (int i = 0; i < 2; i++) {
+            int depth;
+            ui_show(FROM[i]);
+            advance(400);
+            depth = ui_list_state(NULL, NULL, NULL);
+            st = -9;
+            UCF(uc_menu("Artist info") == 0, "no Artist info in the menu of %s", FROM[i]);
+            uc_ai_wait(1, &st, &max, &pic);
+            UCF(st == 1 && ui_list_state(NULL, NULL, NULL) == depth + 1, "%s: state %d, depth %d of %d", FROM[i], st,
+                ui_list_state(NULL, NULL, NULL), depth + 1);
+            ui_key(UI_KEY_BACK);
+            advance(400);
+            UC(ui_list_state(NULL, NULL, NULL) == depth && ui_test_ai(&st, NULL, NULL) && st == -9);
+        }
+        uc_cue(0);
+        ui_show("nowplaying");
+        advance(400);
+        UC(ui_list_state(NULL, NULL, NULL) == 0);
+        st = -9;
+        UC(uc_menu("Artist info") == 0);
+        uc_ai_wait(1, &st, &max, &pic);
+        UCF(st == 1 && ui_list_state(NULL, NULL, NULL) > 0, "state %d, depth %d", st, ui_list_state(NULL, NULL, NULL));
+        if (getenv("FATHOM_SIM_GOTO_SHOT")) frame(getenv("FATHOM_SIM_GOTO_SHOT"), "artistinfo-np");   /* (to look at it) */
+        ui_key(UI_KEY_BACK);
+        advance(400);
+        UC(ui_list_state(NULL, NULL, NULL) == 0);  /* Now Playing again */
+        /* ...and its rows there: after Info, in a song's menu and Now Playing's */
+        ui_key(UI_KEY_MENU);
+        advance(400);
+        UC(ui_test_ctx_row("Info") >= 0 && ui_test_ctx_row("Artist info") == ui_test_ctx_row("Info") + 1);
+        ui_key(UI_KEY_BACK);
+        advance(400);
+        UC(ui_list_state(NULL, NULL, NULL) == 0);
+    }
+    uc_album_info();
+    uc_ai_menu();
+    uc_ai_wifi();
+    ai_stop_ask();
+    UC(ai_stop_wait(5000) == 1);
+    ai_set_retry_ms(0);
+    if (system("rm -rf uc-artists") != 0) g_uc_bad++;
     ui_show("home");
     advance(400);
 }
@@ -7993,6 +9647,9 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_typing_kept();
     uc_wifi_joined();
     uc_wifi_starting();
+    uc_bt_forgotten();
+    uc_bootloader_update();
+    uc_bt_switch();
     uc_line_out_warning();
     uc_covers_not_in_theme();
     uc_sleep_wheel();
@@ -8044,6 +9701,7 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_theme_list_preview();
     uc_footer_stays();
     uc_wrap();
+    uc_wrap_all();
     uc_eq_names();
     uc_still_lines();
     uc_own_volume();
@@ -8077,6 +9735,8 @@ static int ui_check(theme_t *themes, const ui_fonts_t *fonts)
     uc_search_thread();
     uc_home_shuffle_albums();
     uc_cf_status();
+    uc_artist_info();
+    uc_scrobble();
     uc_shuffle_icons();
     uc_old_icon_font();
     uc_shuffle_several();                         /* (it adds songs too) */
@@ -8657,8 +10317,17 @@ int main(int argc, char **argv)
     library_set_found_covers(covers);
     cf_set_fetch(sim_cf_fetch);
     cf_set_download(sim_cf_download);
-    if (shots || lang_file || stale_on) cf_set_mb_gap_ms(0);
+    if (shots || lang_file || stale_on) { cf_set_mb_gap_ms(0); cf_set_apple_gap_ms(0); }
     cf_start(covers);
+    ai_set_fetch(sim_ai_fetch);
+    ai_set_download(sim_cf_download);
+    if (getenv("FATHOM_SIM_AI")) g_sim_ai = atoi(getenv("FATHOM_SIM_AI"));
+    ai_start(shots || lang_file || stale_on ? "build/sim-data/artists-shots" : "build/sim-data/artists");
+    scrob_set_post(sim_scrob_post);                /* (no service asked from the computer) */
+    {
+        const char *db = getenv("FATHOM_SIM_DB");   /* (as setup_player's library) */
+        ui_scrobble_start("build/sim-data", db && *db ? db : DB_PATH, sim_scrob_net, NULL);
+    }
     const char *lyr = shots || lang_file || stale_on ? "build/sim-data/lyrics-shots" : "build/sim-data/lyrics";
     lf_set_fetch(sim_lf_fetch);
     lf_start(lyr);

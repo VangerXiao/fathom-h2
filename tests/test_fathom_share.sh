@@ -211,6 +211,26 @@ on
 check "on again with room: uploads taken" '! grep -q "is-readonly = \"enable\"" $RUN/lighttpd.conf'
 share off > /dev/null
 
+# A music folder with a space in its name (and one in a folder above it): the
+# drive starts on it, with its uploads folder, and "off" tidies that one. (Until
+# d7a30405 "on" tested the folder unquoted and ended with "unknown operand".)
+SP="$R/mnt/sd/My Music/All of it"
+mkdir -p "$SP/.fathom-uploads" && : > "$SP/.fathom-uploads/up-s1p2c3" && : > "$SP/a song.flac"
+echo secret | sh $T/fathom-share on "$SP" > $T/st/out 2>> $T/st/err
+until_ '[ -f "$T/st/up.$(cat $RUN/mdnsd.pid 2>/dev/null)" ]'
+check "a folder with spaces: on" '[ "$(cat $T/st/out)" = on ] && lighttpd_alive'
+check "a folder with spaces: it is what is mounted for lighttpd, whole" 'grep -qxF "$SP $REAL/music none rw,bind 0 0" $R/proc/mounts'
+check "a folder with spaces: its uploads folder emptied of lighttpd's files, the music kept" \
+    '[ -d "$SP/.fathom-uploads" ] && [ -z "$(ls -A "$SP/.fathom-uploads")" ] && [ -f "$SP/a song.flac" ]'
+check "a folder with spaces: nothing made beside it from a piece of its name" '[ "$(ls -A "$R/mnt/sd" | tr "\n" "|")" = "Music|My Music|fathom|" ] && [ "$(ls -A "$R/mnt/sd/My Music")" = "All of it" ]'
+: > "$SP/.fathom-uploads/up-cut456"
+check "a folder with spaces: off" '[ "$(share off)" = off ] && ! lighttpd_alive && ! bound music'
+check "a folder with spaces: off took its uploads folder, and only that" '[ ! -e "$SP/.fathom-uploads" ] && [ -f "$SP/a song.flac" ]'
+echo secret | sh $T/fathom-share on "$SP" full > $T/st/out 2>> $T/st/err
+until_ '[ -f "$T/st/up.$(cat $RUN/mdnsd.pid 2>/dev/null)" ]'
+check "a folder with spaces, the card full: on, uploads refused" '[ "$(cat $T/st/out)" = on ] && readonly_for PUT'
+share off > /dev/null
+
 check "off when off: off" '[ "$(share off)" = off ]'
 check "nothing said on stderr" '[ ! -s $T/st/err ]'
 

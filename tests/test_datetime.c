@@ -104,5 +104,13 @@ int main(void)
     dt_from_time(dt_to_time(&d), &back);
     CHECK(is(&back, 2026, 4, 30, 10, 5));
 
+    /* the start-up logo's hat: December 1 to January 6, whole days */
+    CHECK(!dt_hat_season(dt_to_time(&(dt_t){.year = 2026, .mon = 11, .day = 30, .hour = 23, .min = 59}) + 59));
+    CHECK(dt_hat_season(dt_to_time(&(dt_t){.year = 2026, .mon = 12, .day = 1, .hour = 0, .min = 0})));
+    CHECK(dt_hat_season(dt_to_time(&(dt_t){.year = 2026, .mon = 12, .day = 31, .hour = 23, .min = 59})));
+    CHECK(dt_hat_season(dt_to_time(&(dt_t){.year = 2027, .mon = 1, .day = 6, .hour = 23, .min = 59}) + 59));
+    CHECK(!dt_hat_season(dt_to_time(&(dt_t){.year = 2027, .mon = 1, .day = 7, .hour = 0, .min = 0})));
+    CHECK(!dt_hat_season(dt_to_time(&(dt_t){.year = 2027, .mon = 7, .day = 15, .hour = 12, .min = 0})));
+
     return t_result();
 }

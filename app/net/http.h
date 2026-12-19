@@ -32,6 +32,18 @@ void http_set_version(const char *version);
  * longer than cap - 1 is cut there and its full length isn't known: -2. -3:
  * the server says it isn't there (HTTP 4xx), so trying again won't help. */
 long http_get(const char *url, char *buf, size_t cap, const volatile int *abort);
+/* The same with a body sent (POST, of Content-Type type: NULL a form,
+ * application/x-www-form-urlencoded, its fields already encoded; body NULL: a
+ * GET) and headers of the request's own (headers: "Name: value\r\n" each, or
+ * NULL), and the answer read: the scrobbles sent to Libre.fm and
+ * ListenBrainz. Not tried again by itself. status (may be NULL): the HTTP
+ * status, as far as it's known: 200 for an answer read (or cut, -2), 400, 401, 403, 404,
+ * 499 (another 4xx: 429 among them), 500 (5xx), or 0 (no answer: the
+ * network). An answer of 4xx or 5xx has no body here (FFmpeg drops it). */
+long http_send(const char *url, const char *headers, const char *type, const char *body, char *buf, size_t cap,
+               const volatile int *abort, int *status);
+typedef long (*http_send_fn)(const char *url, const char *headers, const char *type, const char *body, char *buf, size_t cap,
+                             const volatile int *abort, int *status);
 /* What http_get returns for a body read: n bytes of total (the length the
  * server gave; 0 or less: none given), cut (the buffer filled and there was
  * more), failed (the read ended in an error), aborted. Apart for the tests. */
@@ -82,6 +94,9 @@ int http_over_cap(uint64_t done, int64_t total, uint64_t most);
  * http and back to https isn't seen.) Radio streams, feeds, episodes and
  * updates keep http_get and http_download. */
 long http_get_public(const char *url, char *buf, size_t cap, const volatile int *abort);
+/* (http_download_public with http_download_cap's cap) */
+int64_t http_download_public_cap(const char *url, const char *path, uint64_t most, http_progress_fn progress,
+                                 void *ctx, const volatile int *abort);
 int64_t http_download_public(const char *url, const char *path, http_progress_fn progress, void *ctx,
                              const volatile int *abort);
 /* Whether a fetch of asked that ended at got (where its redirects led; NULL

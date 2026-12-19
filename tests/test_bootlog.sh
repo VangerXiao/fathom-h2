@@ -20,6 +20,11 @@ mkdir -p $T/bin $T/st
 rooted $SRC/etc/init.d/S01bootlog $T/S01bootlog -e "$FILE_FOR_DEVICE"
 mkdir -p $R/usr/lib/fathom
 rooted $SRC/usr/lib/fathom/card.sh $R/usr/lib/fathom/card.sh -e "$FILE_FOR_DEVICE"
+# (cardboot.sh, which S01bootlog calls once the card is mounted, has its own
+# test, tests/test_cardboot.sh; here it finds nothing to do. Its folder in the
+# root, /fathom-boot, inside this one too.)
+rooted $SRC/usr/lib/fathom/cardboot.sh $R/usr/lib/fathom/cardboot.sh -e "s#^CB_HAND=/fathom-boot\$#CB_HAND=$R/fathom-boot#"
+grep -q "^CB_HAND=$R/fathom-boot\$" $R/usr/lib/fathom/cardboot.sh || { echo "FAIL cardboot.sh's folder isn't inside the test's root"; exit 1; }
 
 # sleep: counted, by how long was asked for (0.05: the wait for the card; 8:
 # the report's; 5: the LED's; 0.1: whoever waits for the report), and st/at.N

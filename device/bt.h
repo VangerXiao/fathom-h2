@@ -21,7 +21,10 @@ void bt_set(int on);                          /* start or stop the stack (the se
 /* The connected device's playback PCM (and its name); 0 if none. */
 int  bt_pcm(char *pcm, size_t cap, char *name, size_t ncap);
 int  bt_last(char *addr, size_t cap);         /* the last device that connected */
-int  bt_take_message(char *out, size_t cap);  /* a message for a toast, once */
+int  bt_take_message(char *out, size_t cap);  /* a message for a toast, once: how long to show it (ms), 0 if none */
+/* Headphones that answered a connection with no key for this player (they
+ * have forgotten it): their address and name ("" unknown), once. 1, 0 none. */
+int  bt_take_forgotten(char *addr, size_t cap, char *name, size_t ncap);
 int  bt_volume_step(int dir);                 /* the link's volume, 0..127; returns the new one */
 int  bt_volume_now(void);                     /* the link's volume, 0..127; -1 until it is known */
 void bt_volume_limit(int max);                /* no higher than max (0..127); lowers it now if above */

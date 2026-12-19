@@ -5,9 +5,11 @@
  * starts it once the player has gone (the player, its fonts and everything it
  * would draw with are on the card) and stops it when the card is back.
  *
- * It draws the picture in card_out.h ("No/bad card /
+ * It draws a picture in card_out.h ("No/bad card /
  * Put in a card with Fathom on it."), for a card pulled out and one that
- * can't be used alike, lights the screen, and then sleeps in poll() on the
+ * can't be used alike, or, for an exFAT card whose clusters are too many
+ * for the H2's memory, the one that says so (card.sh leaves CARD_WHY saying
+ * "clusters"), lights the screen, and then sleeps in poll() on the
  * buttons: no timer runs unless something is due.
  *   - the screen goes dark after LIT_MS without a button, as the player's
  *     would; any button lights it again, a short press of Power toggles it;
@@ -47,7 +49,13 @@
 #define OFF_MS        (10 * 60000)     /* on battery, switch off after this long */
 #define MAX_INPUTS 8
 
+#define CARD_WHY "/var/run/fathom-card-why"   /* (card.sh's card_mount) */
+
 static volatile sig_atomic_t g_quit;
+/* the screen drawn: card_out, or card_tiny (CARD_WHY) */
+static const struct card_band *g_bands = card_out_bands;
+static const unsigned char *g_runs = card_out_runs;
+static size_t g_n_runs = sizeof card_out_runs;
 static int g_fd = -1, g_w, g_h;
 static uint32_t g_fb, g_pitch;
 static uint8_t *g_map;
@@ -120,13 +128,13 @@ static void draw(int rows)
     size_t i = 0;
     for (int y = 0; y < CARD_OUT_H && y < rows; y++) {
         int b = 0;
-        while (card_out_bands[b].end <= y) b++;
+        while (g_bands[b].end <= y) b++;
         if (b != band) {
             band = b;
-            for (int l = 0; l <= CARD_OUT_LEVELS; l++) pal[l] = rgb565(blend(CARD_OUT_BG, card_out_bands[b].rgb, l));
+            for (int l = 0; l <= CARD_OUT_LEVELS; l++) pal[l] = rgb565(blend(CARD_OUT_BG, g_bands[b].rgb, l));
         }
-        for (int x = 0; x < CARD_OUT_W && i < sizeof card_out_runs;) {
-            unsigned r = card_out_runs[i++];
+        for (int x = 0; x < CARD_OUT_W && i < g_n_runs;) {
+            unsigned r = g_runs[i++];
             int lvl = r & 0x80 ? (int)(r >> 3 & 15) : 0, n = r & 0x80 ? (int)(r & 7) + 1 : (int)r + 1;
             int X = ox + x, Y = oy + y;
             if (Y >= 0 && Y < g_h)
@@ -206,6 +214,19 @@ int main(void)
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
 
+    char why[16] = "";
+    FILE *wf = fopen(CARD_WHY, "r");
+    if (wf) {
+        if (!fgets(why, sizeof why, wf)) why[0] = 0;
+        fclose(wf);
+    }
+    if (!strncmp(why, "clusters", 8)) {
+        g_bands = card_tiny_bands;
+        g_runs = card_tiny_runs;
+        g_n_runs = sizeof card_tiny_runs;
+        syslog(LOG_INFO, "an exFAT card with too many clusters: that screen");
+    }
+
     /* the player may still be closing the screen: up to 10 s */
     for (int i = 0; i < 40 && !g_quit && screen_open(); i++) usleep(250000);
     if (g_fd < 0) syslog(LOG_ERR, "no screen: only the backlight says so");
@@ -275,7 +296,7 @@ int main(void)
         }
     }
     /* The card is back: the drop alone, lit, until the player draws */
-    if (g_fd >= 0) { draw(card_out_bands[0].end); flush(); }
+    if (g_fd >= 0) { draw(g_bands[0].end); flush(); }
     backlight(level);
     return 0;
 }

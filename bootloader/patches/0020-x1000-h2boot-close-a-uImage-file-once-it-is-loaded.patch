@@ -1,0 +1,21 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] x1000: h2boot: close a uImage file once it is loaded
+
+load_uimage_file opened the file and never closed it. A newer h2boot
+started from the card (patch 0016) that can't be loaded puts the kernel
+back, removing /uImage while it was still open: Rockbox removes only the
+file's name then, and its clusters were never freed (lost clusters on the
+card). Found by the review of 2026-12-18.
+---
+--- a/bootloader/x1000/utils.c
++++ b/bootloader/x1000/utils.c
+@@ -140,6 +140,9 @@
+     }
+ 
+     int handle = uimage_load(uh, sizep, uimage_fd_reader, (void*)(intptr_t)fd);
++    /* Fathom: closed, all of it read (left open, a file removed after,
++     * as a newer h2boot's way back does with /uImage, kept its clusters) */
++    close(fd);
+     if(handle <= 0) {
+         splashf(5*HZ, "Cannot load uImage (%d)\n%s", handle, filename);
+         return -3;

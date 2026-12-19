@@ -18,8 +18,9 @@ static pthread_t g_scan_thread;
 static library_t *g_scan_lib;              /* the scan's own connection */
 static int g_scan_result, g_scan_changes;
 
-/* Scans read the music folder's FAT directly when it's on a vfat partition
- * (library_set_fast_walk): find it in /proc/mounts. */
+/* Scans read the music folder's FAT directly when it's on a vfat partition,
+ * or its exFAT folders on an exfat one (library_set_fast_walk; which of the
+ * two, fatwalk() sees from the card's boot sector): find it in /proc/mounts. */
 void fast_walk_setup(library_t *lib, const char *music)
 {
     FILE *f = fopen("/proc/mounts", "re");
@@ -27,7 +28,7 @@ void fast_walk_setup(library_t *lib, const char *music)
     char dev[128], mnt[256], type[32], best_dev[128] = "", best_mnt[256] = "";
     while (fscanf(f, "%127s %255s %31s %*[^\n]", dev, mnt, type) == 3) {
         size_t l = strlen(mnt);
-        if (!strcmp(type, "vfat") && !strncmp(music, mnt, l) && (music[l] == '/' || !music[l]) &&
+        if ((!strcmp(type, "vfat") || !strcmp(type, "exfat")) && !strncmp(music, mnt, l) && (music[l] == '/' || !music[l]) &&
             l > strlen(best_mnt)) {
             snprintf(best_dev, sizeof best_dev, "%s", dev);
             snprintf(best_mnt, sizeof best_mnt, "%s", mnt);

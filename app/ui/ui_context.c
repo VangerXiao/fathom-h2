@@ -2,6 +2,8 @@
 /* Additional terms under GPLv3 section 7: see LICENSE. */
 /* The context menu (Menu on a row, or on Now Playing): what it offers for its subject, and what each action does. */
 #include "ui/ui_internal.h"
+#include "library/keys.h"   /* key_is_various */
+#include "net/scrobble.h"     /* scrob_name */
 
 /* The tracks a context menu acts on (one track, an album, a playlist). */
 static int subject_tracks(lib_list_t *out)
@@ -124,12 +126,29 @@ int open_context(void)
         pop_level(1);
     if (on_np) np_levels_close();
     l = &S.stack[S.depth - 1];
+    if (l->kind == L_ARTIST_INFO && !on_np) {  /* Artist info, Album info: look it up again; not the right one */
+        int n = artist_info_menu(NULL);
+        if (!n) return -1;                     /* (looking: nothing to do yet) */
+        CTX_ADD(CTX_AI_AGAIN);
+        if (n > 1) CTX_ADD(CTX_AI_NOT_THIS);
+        push_from_here(L_CONTEXT, l->title, 0, 0);
+        return 0;
+    }
     if (l->kind == L_BLUETOOTH && !on_np) {   /* Settings > Bluetooth: forget a paired device */
         int d = l->sel - BT_DEV_ROW;
         if (d < 0 || d >= S.bt_n || !S.bt[d].paired) return -1;
         snprintf(S.ctx_bt, sizeof S.ctx_bt, "%s", S.bt[d].addr);
         CTX_ADD(CTX_BT_FORGET);
         push_from_here(L_CONTEXT, S.bt[d].name[0] ? S.bt[d].name : S.bt[d].addr, 0, 0);
+        return 0;
+    }
+    if (l->kind == L_SCROBBLE && !on_np) {    /* Settings > Library > Scrobbling: a sign-in run out, signed in again or out */
+        int s = scrobble_menu_svc(l->sel);
+        if (s < 0) return -1;
+        S.ctx_scrob = s;
+        CTX_ADD(CTX_SCROB_SIGN_IN);
+        CTX_ADD(CTX_SCROB_SIGN_OUT);
+        push_from_here(L_CONTEXT, scrob_name((scrob_service_t)s), 0, 0);
         return 0;
     }
     if (l->kind == L_WIFI && !on_np) {        /* Settings > Wi-Fi: forget a saved network, or the one joined (its row at the top) */
@@ -311,18 +330,28 @@ int open_context(void)
         /* (Now Playing: the song, its album or its artist, from a page of their own) */
         CTX_ADD(on_np ? CTX_FAVS : library_favourite(S.lib, S.ctx_track) ? CTX_FAV_REMOVE : CTX_FAV_ADD);
         CTX_ADD(CTX_INFO);
+        /* (who the song is by, from a song too, in a list or playing: the owner, 2026-12-15) */
+        if (S.ctx_artist && t.artist[0] && !key_is_various(t.artist)) CTX_ADD(CTX_ARTIST_INFO);
+        if (S.ctx_album && t.album[0]) CTX_ADD(CTX_ALBUM_INFO);   /* (and about its album, after it) */
         if (!on_np) CTX_ADD(CTX_LYRICS);
         if (S.ctx_album) ctx_add_cover(S.ctx_album);
     } else if (!S.ctx_album) {                      /* an artist: their songs, as an album's */
         if (library_artist_name(S.lib, S.ctx_artist, title, sizeof title)) return -1;
         ctx_add_play_set(albums_several(S.ctx_credited ? LIB_CREDIT_ALBUMS : LIB_ARTIST_ALBUMS, S.ctx_artist));
         CTX_ADD(library_fav(S.lib, LIB_FAV_ARTIST, S.ctx_artist) ? CTX_FAV_REMOVE : CTX_FAV_ADD);
+        if (!key_is_various(title)) CTX_ADD(CTX_ARTIST_INFO);   /* (not for "Various Artists": nobody to look up) */
     } else {
         S.ctx_artist = library_album_artist(S.lib, S.ctx_album);
         library_album_name(S.lib, S.ctx_album, title, sizeof title);
         ctx_add_play_set(0);
         CTX_ADD(library_fav(S.lib, LIB_FAV_ALBUM, S.ctx_album) ? CTX_FAV_REMOVE : CTX_FAV_ADD);
         if (S.ctx_artist && !(l->kind == L_ARTIST_ALBUMS && l->parent == S.ctx_artist)) CTX_ADD(CTX_GO_ARTIST);
+        {
+            char who[128];                          /* (the album's artist, from an album too) */
+            if (S.ctx_artist && library_artist_name(S.lib, S.ctx_artist, who, sizeof who) == 0 && who[0] && !key_is_various(who))
+                CTX_ADD(CTX_ARTIST_INFO);
+        }
+        if (title[0]) CTX_ADD(CTX_ALBUM_INFO);      /* (about the album itself) */
         ctx_add_cover(S.ctx_album);
     }
     push_from_here(L_CONTEXT, title, 0, 0);
@@ -422,9 +451,30 @@ int rename_load(int64_t id)
     return strlen(full) > strlen(S.entry);
 }
 
+/* "Go to album", "Go to artist": a list that has it, on its row, a couple of
+ * rows from the top (1; 0: the list couldn't open, or hasn't it, and nothing
+ * was opened). Its entry, not its inside (the owner, 2026-12-15): there <Menu>
+ * is the album's or the artist's own (Play, Shuffle, Add to queue...), which
+ * nothing inside it offers, and <Play> opens it. `ui`: the title is the
+ * interface's words (a list's name), not a name from the library. */
+static int go_to_row(list_kind_t kind, const char *title, int ui, int64_t parent, int64_t id, int from_np)
+{
+    if (!push_as(kind, title, parent, ui, 0)) return 0;
+    level_t *l = &S.stack[S.depth - 1];
+    for (int i = 0; i < l->items.n; i++)
+        if (l->items.ids[i] == id) {
+            l->from_np = from_np;
+            l->sel = i;
+            l->top = i > 2 ? i - 2 : 0;
+            return 1;
+        }
+    pop_level(0);
+    return 0;
+}
+
 void run_context(ctx_action_t a)
 {
-    char name[128], msg[160];
+    char msg[160];
     int64_t track = S.ctx_track, album = S.ctx_album, artist = S.ctx_artist;
     int qidx = S.ctx_qidx;
     int from_np = S.stack[S.depth - 1].back_to_np;
@@ -472,24 +522,31 @@ void run_context(ctx_action_t a)
         if (S.stack[S.depth - 1].kind != L_QUEUE && !push_ui(L_QUEUE, "Queue", 0)) break;   /* (one on top already: that one) */
         S.stack[S.depth - 1].back_to_np = from_np;
         break;
-    case CTX_GO_ALBUM:
+    case CTX_GO_ALBUM: {
+        /* Among its artist's albums (the owner, 2026-12-15: not the whole of
+         * Albums): the others of theirs are a turn of the wheel away. The
+         * album's artist, who has it in their list whoever the song is by
+         * (a compilation: "Various Artists"). No artist known: Albums. */
+        char who[128];
+        int64_t by = library_album_artist(S.lib, album);
         pop_level(1);
-        if (library_album_name(S.lib, album, name, sizeof name) == 0 && push(L_TRACKS, name, album)) {
-            level_t *l = &S.stack[S.depth - 1];
-            l->from_np = from_np;
-            for (int i = 0; i < l->items.n; i++)
-                if (l->items.ids[i] == track) l->sel = i;
-        }
+        if (!(by && library_artist_name(S.lib, by, who, sizeof who) == 0 &&
+              go_to_row(L_ARTIST_ALBUMS, who, 0, by, album, from_np)))
+            go_to_row(L_ALBUMS, "Albums", 1, 0, album, from_np);
         break;
-    case CTX_GO_ARTIST:
+    }
+    case CTX_GO_ARTIST: {
+        /* The list that has them: Album artists for one with albums of their
+         * own, Artists for one only credited on songs; one in both goes to
+         * Album artists, unless Home shows Artists alone. */
+        int own = 0, credited = 0;
         pop_level(1);
-        if (library_artist_name(S.lib, artist, name, sizeof name) == 0 && push(L_ARTIST_ALBUMS, name, artist)) {
-            level_t *l = &S.stack[S.depth - 1];
-            l->from_np = from_np;
-            for (int i = 0; i < l->items.n; i++)
-                if (l->items.ids[i] == album) l->sel = i;
-        }
+        library_artist_counts(S.lib, artist, &own, &credited);
+        if (own > 0 && !(credited > 0 && S.home_hidden[H_ALBUM_ARTISTS] && !S.home_hidden[H_ARTISTS]))
+            go_to_row(L_ALBUM_ARTISTS, "Album artists", 1, 0, artist, from_np);
+        else if (credited > 0) go_to_row(L_ARTISTS, "Artists", 1, 0, artist, from_np);
         break;
+    }
     case CTX_INFO:
         pop_level(1);
         if (push_ui(L_INFO, "Info", track)) S.stack[S.depth - 1].back_to_np = from_np;
@@ -499,6 +556,40 @@ void run_context(ctx_action_t a)
         if (from_np) S.now_playing_view = 1;        /* (under the lyrics, and there when they're put away) */
         lyrics_open(track, from_np);
         break;
+    case CTX_ARTIST_INFO: {
+        /* From an artist's row: counted as its list counts them (Artists:
+         * the albums they're credited on). From a song or an album: by their
+         * own albums if they have any, as "Go to artist" finds them.
+         * From Now Playing, as "Find cover": back there when it's put away,
+         * or at once when it couldn't open; asked to turn Wi-Fi on instead:
+         * Now Playing after the answer ("Turn on" opens the page over it). */
+        int credited = S.ctx_credited, depth;
+        pop_level(1);
+        if (track || album) {
+            int own = 0, cred = 0;
+            library_artist_counts(S.lib, artist, &own, &cred);
+            credited = own <= 0;
+        }
+        depth = S.depth;
+        artist_info_open(artist, credited);
+        if (from_np && S.depth == depth) S.now_playing_view = 1;
+        else if (from_np) S.stack[S.depth - 1].back_to_np = 1;
+        break;
+    }
+    case CTX_AI_AGAIN:
+    case CTX_AI_NOT_THIS:                           /* (the page is under the menu) */
+        pop_level(1);
+        if (S.stack[S.depth - 1].kind == L_ARTIST_INFO) artist_info_again(a == CTX_AI_NOT_THIS);
+        break;
+    case CTX_ALBUM_INFO: {                          /* (from Now Playing: as Artist info) */
+        int depth;
+        pop_level(1);
+        depth = S.depth;
+        album_info_open(album);
+        if (from_np && S.depth == depth) S.now_playing_view = 1;
+        else if (from_np) S.stack[S.depth - 1].back_to_np = 1;
+        break;
+    }
     case CTX_FIND_COVER:
     case CTX_FIND_ANOTHER:
         pop_level(1);
@@ -583,6 +674,15 @@ void run_context(ctx_action_t a)
         if (!press_twice(&S.forget_armed, "Press again to forget this device")) break;
         pop_level(1);
         if (S.hooks.bt_do) S.hooks.bt_do(UI_BT_FORGET, S.ctx_bt);
+        break;
+    case CTX_SCROB_SIGN_IN:
+        pop_level(1);
+        scrobble_ok(S.ctx_scrob);
+        break;
+    case CTX_SCROB_SIGN_OUT:
+        if (!press_twice(&S.forget_armed, "Press again to sign out")) break;
+        pop_level(1);
+        scrobble_sign_out_svc(S.ctx_scrob);
         break;
     case CTX_WIFI_FORGET:
         if (!press_twice(&S.forget_armed, "Press again to forget this network")) break;

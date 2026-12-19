@@ -1,0 +1,32 @@
+{
+ "batchcomplete": true,
+ "query": {
+  "pages": [
+   {
+    "pageid": 31,
+    "ns": 0,
+    "title": "Q999999931",
+    "index": 2,
+    "entityterms": {
+     "label": [
+      "Salt Roads Tour"
+     ]
+    }
+   },
+   {
+    "pageid": 32,
+    "ns": 0,
+    "title": "Q999999932",
+    "index": 1,
+    "entityterms": {
+     "label": [
+      "Salt Roads"
+     ],
+     "alias": [
+      "Salt Roads (album)"
+     ]
+    }
+   }
+  ]
+ }
+}

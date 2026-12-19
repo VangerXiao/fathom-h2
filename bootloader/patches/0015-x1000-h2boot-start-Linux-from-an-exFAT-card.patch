@@ -1,0 +1,300 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] x1000: h2boot: start Linux from an exFAT card
+
+Rockbox mounts FAT only, so a card formatted exFAT (as cards over 32 GB
+come) started nothing: /uImage couldn't be opened. boot_linux() now asks
+first whether the card is one only bootloader/fathom's own exFAT reader can
+start from (exfatboot.c's fathom_exfat_card(): a card, no FAT volume
+mounted, an exFAT volume found on it), and if so leaves everything up to
+the jump to fathom_exfat_boot(): the logo at the user's brightness, the
+kernel through uimage_load() with a reader over exfat_read(), the card's
+/linux_cmdline.txt. With a FAT32 card mounted the question is answered
+from memory and the rest of boot_linux() is as it was.
+
+An exFAT card is read. What h2boot writes to a FAT32 card on the way is
+done by Linux instead, once it is up (usr/lib/fathom/cardboot.sh), told by
+the front of the command line: "fathom.boot=ro" or "fathom.boot=ro,prev"
+for which kernel is running (the markers of an update on trial are read,
+not moved), and "rd_start=0x81c00000 rd_size=0x..." for a cpio archive in
+memory with the files for the card (the chip's firmware out of the flash,
+the stock system's version; fwread.c, bootcpio.c).
+
+One sector is written, and only while an update's kernel is on trial: the
+512 bytes of /fathom/boot-count where they lie (bootcount.c), a count of
+the starts Linux never saw. Linux makes the file and puts 0 back when it
+has the card; at two in a row the previous kernel is started. No file is
+made, renamed or grown by h2boot, and no folder, FAT or bitmap sector
+written.
+
+The recovery menu gets "Linux (previous system)" under Boot select: the
+kernel an update replaced (/uImage.prev), which on an exFAT card without a
+count is the way out of an update that dies before Linux has the card. On a FAT32
+card it is put back in place first (bootpick.c's fathom_boot_fall_back())
+and started as /uImage. The menu's entries that write to the card or read
+it through Rockbox's FAT code (the bootloader's install, backup and
+restore, the flash dumps and infos, screenshots, Copy BT/Wi-Fi firmware)
+say "Needs a FAT32 card" with an exFAT one.
+---
+--- a/bootloader/SOURCES
++++ b/bootloader/SOURCES
+@@ -1,4 +1,4 @@
+-/* Changed for Fathom by m11n/raparc0r (2026-11-17 to 2026-11-21): see bootloader/patches/
++/* Changed for Fathom by m11n/raparc0r (2026-11-17 to 2026-12-16): see bootloader/patches/
+  * at https://github.com/raparc0r/fathom-h2 */
+ #ifndef SONY_PSP
+ common.c
+@@ -84,9 +84,14 @@
+ x1000/utils.c
+ #if defined(EROS_QN)
+ x1000/fwcopy.c
++x1000/fwread.c
+ x1000/fwcopy-h2boot.c
+ x1000/bootpick.c
+ x1000/bootlight.c
++x1000/exfat.c
++x1000/bootcount.c
++x1000/bootcpio.c
++x1000/exfatboot.c
+ #endif
+ #elif defined(HIBY_R1_NATIVE)
+ ingenic/gui-ingenic.c
+--- a/bootloader/x1000/boot.c
++++ b/bootloader/x1000/boot.c
+@@ -7,7 +7,7 @@
+  *                     \/            \/     \/    \/            \/
+  *
+  * Copyright (C) 2021-2022 Aidan MacDonald
+- * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-11-21): see bootloader/patches/
++ * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-12-16): see bootloader/patches/
+  * at https://github.com/raparc0r/fathom-h2
+  *
+  * This program is free software; you can redistribute it and/or
+@@ -32,6 +32,7 @@
+ #if defined(EROS_QN)
+ #include "bootpick.h"
+ #include "bootlight.h"
++#include "exfatboot.h"
+ #endif
+ #include <ctype.h>
+ #include <sys/types.h>
+@@ -129,6 +130,27 @@
+     return ret;
+ }
+ 
++#if defined(EROS_QN)
++/* Fathom: Linux from an exFAT card. Rockbox mounts FAT only, so nothing
++ * below can work for one: everything up to the jump is done by
++ * bootloader/fathom's own reader instead (exfatboot.c), which only reads the
++ * card. What is written to a FAT32 card on the way (the count of an update's
++ * starts, the chip's firmware) is left to Linux, told by the command line.
++ * flags: what the menu asked for (FATHOM_EXFAT_*). */
++static void boot_linux_exfat(unsigned flags)
++{
++    struct fathom_exfat_boot b;
++    if(fathom_exfat_boot(flags, &b) < 0)
++        return;
++
++    /* (as below: the logo stays on screen) */
++    if(lcd_active())
++        lcd_dma_stop(MODE_INIT);
++    x1000_boot_linux(b.image, b.length, (void*)(uintptr_t)b.load,
++                     (void*)(uintptr_t)b.entry, b.args);
++}
++#endif
++
+ /*
+  * Provisional linux loading function: kernel is at "/uImage",
+  * contents of "/linux_cmdline.txt" are used as kernel arguments.
+@@ -136,6 +158,13 @@
+ void boot_linux(void)
+ {
+ #if defined(EROS_QN)
++    /* Fathom: an exFAT card goes its own way (above). Only a card with no
++     * FAT volume mounted is looked at for one: with a FAT32 card this is one
++     * question answered from memory, and all that follows is as it was. */
++    if(fathom_exfat_card()) {
++        boot_linux_exfat(0);
++        return;
++    }
+     /* Fathom: first, the Bluetooth and Wi-Fi firmware onto the card, from
+      * the stock system in the flash, if it isn't there yet */
+     fathom_copy_firmware(false);
+@@ -180,6 +209,36 @@
+                      (void*)uimage_get_ep(&uh),
+                      core_get_data(args_handle));
+ }
++
++#if defined(EROS_QN)
++/* Fathom: the menu's "Linux (previous system)", the kernel an update
++ * replaced (/uImage.prev): the way out of an update that starts but is no
++ * use, and on an exFAT card of one that dies before Linux can count its
++ * starts. On a FAT32 card it is put back in place here, as after two failed
++ * starts (bootpick.c), and started as /uImage; on an exFAT card it is
++ * started where it is, and puts itself back once it is up. */
++void boot_linux_prev(void)
++{
++    if(check_disk(true) != DISK_PRESENT)
++        return;
++    if(fathom_exfat_card()) {
++        boot_linux_exfat(FATHOM_EXFAT_PREV);
++        return;
++    }
++
++    int fd = open("/uImage.prev", O_RDONLY);
++    if(fd < 0) {
++        splashf(5*HZ, "No previous system\non the card");
++        return;
++    }
++    close(fd);
++    if(fathom_boot_fall_back_asked() < 0) {
++        splashf(5*HZ, "Couldn't put the\nprevious system back");
++        return;
++    }
++    boot_linux();
++}
++#endif
+ 
+ /*
+  * WARNING: Original firmware can be finicky.
+--- a/bootloader/x1000/install.c
++++ b/bootloader/x1000/install.c
+@@ -7,7 +7,7 @@
+  *                     \/            \/     \/    \/            \/
+  *
+  * Copyright (C) 2021-2022 Aidan MacDonald
+- * Changed for Fathom by m11n/raparc0r (2026-11-15): see bootloader/patches/
++ * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-12-16): see bootloader/patches/
+  * at https://github.com/raparc0r/fathom-h2
+  *
+  * This program is free software; you can redistribute it and/or
+@@ -26,6 +26,9 @@
+ #include "button.h"
+ #include "installer-ingenic.h"
+ #include "nand-ingenic.h"
++#if defined(EROS_QN)
++#include "exfatboot.h"
++#endif
+ #include <stdio.h>
+ 
+ enum {
+@@ -40,6 +43,13 @@
+         splashf(5*HZ, "Install aborted\nCannot access SD card");
+         return;
+     }
++#if defined(EROS_QN)
++    /* Fathom: all three go through Rockbox's FAT code, to read
++     * /bootloader.erosq or to write and read back the backup. An exFAT card
++     * is only read, and only by exfatboot.c: "Needs a FAT32 card". */
++    if(fathom_needs_fat32())
++        return;
++#endif
+ 
+     const char* msg;
+     switch(which) {
+--- a/bootloader/x1000/recovery.c
++++ b/bootloader/x1000/recovery.c
+@@ -7,7 +7,7 @@
+  *                     \/            \/     \/    \/            \/
+  *
+  * Copyright (C) 2021-2022 Aidan MacDonald
+- * Changed for Fathom by m11n/raparc0r (2026-11-17): see bootloader/patches/
++ * Changed for Fathom by m11n/raparc0r (2026-11-17 to 2026-12-16): see bootloader/patches/
+  * at https://github.com/raparc0r/fathom-h2
+  *
+  * This program is free software; you can redistribute it and/or
+@@ -53,6 +53,9 @@
+     {MENUITEM_ACTION,       OF_RECOVERY_NAME,       &boot_of_recovery},
+ #endif
+     {MENUITEM_ACTION,       "Linux",                &boot_linux},
++#if defined(EROS_QN)
++    {MENUITEM_ACTION,       "Linux (previous system)", &boot_linux_prev},
++#endif
+     {MENUITEM_HEADING,  "System",                   NULL},
+     {MENUITEM_ACTION,       "USB mode",             &usb_mode},
+     {MENUITEM_ACTION,       "Shutdown",             &shutdown},
+--- a/bootloader/x1000/utils.c
++++ b/bootloader/x1000/utils.c
+@@ -7,7 +7,7 @@
+  *                     \/            \/     \/    \/            \/
+  *
+  * Copyright (C) 2022 Aidan MacDonald
+- * Changed for Fathom by m11n/raparc0r (2026-11-17): see bootloader/patches/
++ * Changed for Fathom by m11n/raparc0r (2026-11-17 to 2026-12-16): see bootloader/patches/
+  * at https://github.com/raparc0r/fathom-h2
+  *
+  * This program is free software; you can redistribute it and/or
+@@ -34,6 +34,9 @@
+ #include "screendump.h"
+ #include "nand-ingenic.h"
+ #include "sfc-x1000.h"
++#if defined(EROS_QN)
++#include "exfatboot.h"
++#endif
+ 
+ static bool screenshot_enabled = false;
+ 
+@@ -88,6 +91,11 @@
+ void screenshot_enable(void)
+ {
+ #ifdef HAVE_SCREENDUMP
++#if defined(EROS_QN)
++    /* Fathom: an exFAT card is only read (exfatboot.c): "Needs a FAT32 card" */
++    if(fathom_needs_fat32())
++        return;
++#endif
+     splashf(3*HZ, "Screenshots enabled\nPress %s for screenshot",
+             BL_SCREENSHOT_NAME);
+     screenshot_enabled = true;
+@@ -319,6 +327,10 @@
+ {
+     if(check_disk(true) != DISK_PRESENT)
+         return -1;
++#if defined(EROS_QN)
++    if(fathom_needs_fat32())        /* Fathom: an exFAT card is only read */
++        return -1;
++#endif
+ 
+     splashf(0, "Dumping...\n%s\n0x%08lx\n%lu bytes", file, addr, length);
+ 
+@@ -421,6 +433,10 @@
+ {
+     if(check_disk(true) != DISK_PRESENT)
+         return;
++#if defined(EROS_QN)
++    if(fathom_needs_fat32())        /* Fathom: an exFAT card is only read */
++        return;
++#endif
+ 
+     int fd = open("/flash_info.txt", O_WRONLY|O_CREAT|O_TRUNC);
+     if(fd < 0) {
+@@ -516,6 +532,10 @@
+ {
+     if(check_disk(true) != DISK_PRESENT)
+         return;
++#if defined(EROS_QN)
++    if(fathom_needs_fat32())        /* Fathom: an exFAT card is only read */
++        return;
++#endif
+ 
+     int fd = open("/flash_onfi_info.txt", O_WRONLY|O_CREAT|O_TRUNC);
+     if(fd < 0) {
+--- a/bootloader/x1000/x1000bootloader.h
++++ b/bootloader/x1000/x1000bootloader.h
+@@ -7,7 +7,7 @@
+  *                     \/            \/     \/    \/            \/
+  *
+  * Copyright (C) 2021-2022 Aidan MacDonald
+- * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-11-19): see bootloader/patches/
++ * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-12-16): see bootloader/patches/
+  * at https://github.com/raparc0r/fathom-h2
+  *
+  * This program is free software; you can redistribute it and/or
+@@ -203,6 +203,8 @@
+ void fathom_copy_firmware(bool asked);
+ void fathom_copy_firmware_menu(void);
+ void fathom_note_stock_version(void);
++/* h2boot (Fathom): the kernel an update replaced, from the menu (boot.c) */
++void boot_linux_prev(void);
+ #endif
+ 
+ #endif /* __X1000BOOTLOADER_H__ */

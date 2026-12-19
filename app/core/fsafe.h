@@ -49,6 +49,20 @@ int file_tmp_name(char *out, size_t cap, const char *path);
  * tmp removed and path as it was. f is closed either way. */
 int file_commit(FILE *f, int ok, const char *tmp, const char *path);
 
+/* A name that dir holds twice made one again, the file written last kept:
+ * how many names were mended (0: none was double, the usual; one listing of
+ * the folder). For the data folder at the player's start, before anything in
+ * it is read.
+ * On an exFAT card rename() onto a name that exists writes the new entry and
+ * then deletes the old one (Linux's fs/exfat; FAT32's turns the one entry to
+ * the new file instead), and a power cut between the two leaves both. Linux
+ * mounts that without a word and reads whichever comes first in the folder,
+ * which can be the old file; the other stays for good, and after a later
+ * save it can be the one that comes first: settings or a queue from the day
+ * of the cut are back. (Seen on the H2, 6.18: the name listed twice, the
+ * first read, the second there once the first is renamed away.) */
+int file_dedupe(const char *dir);
+
 /* A whole file into memory, malloc'd, a NUL after its last byte (*len, when
  * given: its length, which may be 0). NULL: there's no such file, or (*unread
  * set, when given) it's there and couldn't be read, all of it: it can't be

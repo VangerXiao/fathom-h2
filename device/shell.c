@@ -90,7 +90,7 @@ static void cmd_name(const char *cmd, char *out, size_t cap)
  * all of it), its output on the pipe, its errors where the player's go, the
  * player's environment; its input is /dev/null, said outright (it was the
  * player's own input, which is /dev/null as S90fathom starts it). */
-int sh_run_for(const char *cmd, char *out, size_t cap, int secs)
+int sh_run_until(const char *cmd, char *out, size_t cap, int secs, int (*stop)(void))
 {
     int fd[2];
     if (out && cap) out[0] = '\0';
@@ -112,12 +112,14 @@ int sh_run_for(const char *cmd, char *out, size_t cap, int secs)
     if (err) { close(fd[0]); return -1; }
     long end = (long)clock_ms() + (long)secs * 1000;
     size_t got = 0;
-    int late = 0;
+    int late = 0, stopped = 0;
+    int step = stop ? 100 : 1000;                  /* (how often stop is asked) */
     for (;;) {
         long left = end - (long)clock_ms();
         if (left <= 0) { late = 1; break; }
+        if (stop && stop()) { late = stopped = 1; break; }
         struct pollfd p = {.fd = fd[0], .events = POLLIN};
-        int r = poll(&p, 1, left > 1000 ? 1000 : (int)left);
+        int r = poll(&p, 1, left > step ? step : (int)left);
         if (r < 0 && errno != EINTR) break;
         if (r <= 0) continue;
         char sink[256];
@@ -140,17 +142,20 @@ int sh_run_for(const char *cmd, char *out, size_t cap, int secs)
         if (w == pid) return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
         if (w < 0 && errno != EINTR) return -1;
         if (end - (long)clock_ms() <= 0) late = 1;
+        else if (stop && stop()) late = stopped = 1;
         else usleep(nap);
     }
     char name[40];
     cmd_name(cmd, name, sizeof name);
-    fprintf(stderr, "shell: no answer in %d s, stopped: %s\n", secs, name);
+    if (!stopped) fprintf(stderr, "shell: no answer in %d s, stopped: %s\n", secs, name);
     kill(-pid, SIGKILL);
     kill(pid, SIGKILL);
     /* (one stuck in the kernel can't be reaped: left) */
     for (int i = 0; i < 50 && waitpid(pid, &st, WNOHANG) == 0; i++) usleep(100000);
-    return 124;
+    return stopped ? SH_STOPPED : 124;
 }
+
+int sh_run_for(const char *cmd, char *out, size_t cap, int secs) { return sh_run_until(cmd, out, cap, secs, NULL); }
 
 int sh_run(const char *cmd, char *out, size_t cap) { return sh_run_for(cmd, out, cap, SH_RUN_SECS); }
 

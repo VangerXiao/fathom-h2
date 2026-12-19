@@ -19,6 +19,8 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include <zlib.h>           /* crc32 */
+
 #include "net/json.h"
 #include "net/neturl.h"
 #include "net/sha256.h"
@@ -332,6 +334,34 @@ static int write_marker(const char *path, const char *text)
     return close(fd) || !ok ? -1 : 0;
 }
 
+/* h2boot's own count of an update's starts that Linux never saw, on an exFAT
+ * card (fathom/boot-count: bootloader/fathom/bootcount.c makes one more of
+ * it where it lies, usr/lib/fathom/cardboot.sh makes the file and puts 0
+ * back at every start that gets as far as the card): 0 for the kernel being
+ * installed, whatever is there. One left at 2 (a card that couldn't be
+ * written when it should have gone back to 0) would send this update's first
+ * start to uImage.prev, and have it undone before it ran once.
+ * Only a file that is there: a FAT32 card has none, and making one is
+ * cardboot.sh's. It is made right here as well, all 512 bytes of it, which
+ * is all h2boot takes: cardboot.sh reads only its first line (a shell reads
+ * a byte at a time). Written over where it is when it has its 512 bytes,
+ * anew when it hasn't. */
+static void count_zero(const char *path)
+{
+    char want[513], have[513];
+    snprintf(want, sizeof want, "fathom-boot-count 1 tries 0\n%483s\n", "");
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return;
+    ssize_t n = read(fd, have, sizeof have);
+    if (n != 512 || memcmp(have, want, 512)) {
+        if (n != 512 && ftruncate(fd, 0) != 0)
+            n = -1;                                 /* (can't: left as it is) */
+        if (n >= 0 && pwrite(fd, want, 512, 0) == 512)
+            fsync(fd);
+    }
+    close(fd);
+}
+
 /* ---------- the zip's layout ---------- */
 
 /* A name that's safe to write on the card: relative, no . or .. parts, nothing
@@ -571,12 +601,23 @@ out:
 
 /* ---------- installing ---------- */
 
-/* Every staged file under from/rel renamed to card/rel, folders made as
- * needed, the staged folders removed as they empty; the kernel (uImage at
- * the top) is left for last. */
+static int copy_file(const char *from, const char *to);
+
+/* Every staged file under from/rel copied to card/rel and then removed from
+ * the stage, folders made as needed, the staged folders removed as they
+ * empty; the kernel (uImage at the top) is left for last.
+ * Copied, not renamed: a rename from one folder to another on exFAT writes
+ * the new name, then takes the old one away, and a power cut between the two
+ * leaves two names on one file's clusters (removing the stage's then frees
+ * what the card's still uses). Each copy goes in beside its file and is
+ * renamed over it in its own folder; a cut there can leave the name twice
+ * in that folder, which is mended (file_dedupe) when the install is finished
+ * at the next start, before anything is copied into the folder again. */
 static int move_tree(const char *from, const char *card, const char *rel)
 {
     char src[1024], dst[1024];
+    snprintf(dst, sizeof dst, "%s%s%s", card, *rel ? "/" : "", rel);
+    file_dedupe(dst);
     snprintf(src, sizeof src, "%s%s%s", from, *rel ? "/" : "", rel);
     char **names;
     int n = list_dir(src, &names), bad = n < 0;
@@ -592,7 +633,7 @@ static int move_tree(const char *from, const char *card, const char *rel)
             if (mkdir(dst, 0755) && errno != EEXIST) { bad = 1; break; }
             if (move_tree(from, card, sub)) { bad = 1; break; }
             rmdir(src);
-        } else if (rename(src, dst)) {
+        } else if (copy_file(src, dst) || unlink(src)) {
             fprintf(stderr, "update: can't install %s: %s\n", sub, strerror(errno));
             bad = 1;
         }
@@ -601,8 +642,22 @@ static int move_tree(const char *from, const char *card, const char *rel)
     return bad ? -1 : 0;
 }
 
-/* from copied to to, by way of to.part (so to is whole or as it was).
- * errno is the failure's (ENOSPC for a full card). */
+/* A folder's own entries written (a rename in it, a name gone) */
+static void dir_sync(const char *path)
+{
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (!slash) return;
+    if (slash == dir) slash[1] = '\0';
+    else *slash = '\0';
+    int fd = open(dir, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) { fsync(fd); close(fd); }
+}
+
+/* from copied to to, by way of to.part (so to is whole or as it was), and
+ * to's folder written: on the card before anything that follows (the
+ * staged file's removal). errno is the failure's (ENOSPC for a full card). */
 static int copy_file(const char *from, const char *to)
 {
     char part[1024];
@@ -624,7 +679,26 @@ static int copy_file(const char *from, const char *to)
     if (close(out) && ok) { ok = 0; why = errno; }
     if (ok && rename(part, to)) { ok = 0; why = errno; }
     if (!ok) { unlink(part); errno = why; return -1; }
+    dir_sync(to);
     return 0;
+}
+
+/* The biggest file under path (bytes), 0 for none */
+static int64_t largest_file(const char *path)
+{
+    char **names;
+    int n = list_dir(path, &names);
+    int64_t big = 0;
+    for (int i = 0; i < n; i++) {
+        char p[1024];
+        snprintf(p, sizeof p, "%s/%s", path, names[i]);
+        struct stat st;
+        if (lstat(p, &st)) continue;
+        int64_t k = S_ISDIR(st.st_mode) ? largest_file(p) : (int64_t)st.st_size;
+        if (k > big) big = k;
+    }
+    free_names(names, n > 0 ? n : 0);
+    return big;
 }
 
 /* The card's Wi-Fi modules copied to modules.prev, beside uImage.prev: the
@@ -733,6 +807,16 @@ int update_install(const char *card, const char *stage)
          * lost between the two left "kept" with no uImage.prev, and a new
          * kernel that won't start had nothing for h2boot to go back to. */
         sync();
+        /* Room for the biggest file twice over, as each is copied in beside
+         * the one it replaces (move_tree): checked before the marker, so a
+         * card too full fails with nothing installed (the copies just made
+         * are of what the card has, and harmless) */
+        long cluster = 32768;
+        int64_t room = update_free_space(card, &cluster), need = largest_file(sd) + 4 * (int64_t)cluster;
+        if (room >= 0 && room < need) {
+            fprintf(stderr, "update: %lld bytes free, %lld needed to install\n", (long long)room, (long long)need);
+            return UPDATE_ERR_SPACE;
+        }
         char text[64];
         snprintf(text, sizeof text, "installing\n%s%s", kept ? "kept\n" : "", player_kept ? "player\n" : "");
         if (write_marker(mark, text)) return UPDATE_ERR_INSTALL;
@@ -761,7 +845,15 @@ int update_install(const char *card, const char *stage)
     if (file_exists(kernel)) {
         /* An install begun by a player from before the copy moved up (its
          * marker doesn't say "kept"): made here, as that player would have. */
-        if (!kept && file_exists(now) && copy_file(now, prev)) return UPDATE_ERR_INSTALL;
+        if (!kept && file_exists(now)) {
+            if (copy_file(now, prev)) return UPDATE_ERR_INSTALL;
+            /* (said, so that one cut short below and finished at the next
+             * start doesn't keep the new kernel, in place by then, as the old) */
+            char text[64];
+            snprintf(text, sizeof text, "installing\nkept\n%s", player_kept ? "player\n" : "");
+            if (write_marker(mark, text)) return UPDATE_ERR_INSTALL;
+            kept = 1;
+        }
         sync();
         /* h2boot starts it twice at most without the player getting up (which
          * deletes this), then goes back to uImage.prev and modules.prev. What
@@ -774,9 +866,21 @@ int update_install(const char *card, const char *stage)
         unlink(failed);
         snprintf(failed, sizeof failed, "%s/fathom/wifi/modules.failed", card);
         update_remove_tree(failed);
+        /* On a card h2boot only reads (exFAT) it is Linux that puts the
+         * kernel from before back, at a start (cardboot.sh), and
+         * fathom/boot-back says it has begun: h2boot loads uImage.prev for
+         * as long as that is there. One left behind (a card that couldn't be
+         * written when it should have gone) would send the first start after
+         * this install to uImage.prev, the kernel being replaced here, and
+         * have it put back for good: the update undone before it ran once. */
+        snprintf(failed, sizeof failed, "%s/fathom/boot-back", card);
+        unlink(failed);
+        snprintf(failed, sizeof failed, "%s/fathom/boot-count", card);
+        count_zero(failed);
         if (write_marker(boot_new, "a new kernel: h2boot tries it twice, then the one before\n"))
             fprintf(stderr, "update: can't mark the new kernel: %s\n", strerror(errno));
-        if (file_replace(kernel, now)) {
+        /* (copied in beside it, as move_tree does, for the same reason) */
+        if (copy_file(kernel, now) || unlink(kernel)) {
             fprintf(stderr, "update: can't install uImage: %s\n", strerror(errno));
             return UPDATE_ERR_INSTALL;
         }
@@ -816,4 +920,284 @@ int update_resume(const char *card, const char *stage)
         update_remove_tree(stage);
     }
     return 0;
+}
+
+/* ---------- a newer bootloader, which installs itself ---------- */
+
+static int bootup_id_ok(const char *id)
+{
+    size_t n = strlen(id);
+    if (n < 1 || n > BOOTUP_ID_MAX) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!isalnum((unsigned char)id[i]) && id[i] != '.' && id[i] != '-') return 0;
+    return 1;
+}
+
+/* "89abcdef 112640": 0, -1 */
+static int crc_and_size(const char *v, uint32_t *crc, uint32_t *size)
+{
+    if (strlen(v) < 10 || v[8] != ' ' || strspn(v, "0123456789abcdef") != 8) return -1;
+    const char *d = v + 9;
+    size_t n = strlen(d);
+    if (n < 1 || n > 9 || strspn(d, "0123456789") != n) return -1;
+    *crc = (uint32_t)strtoul(v, NULL, 16);
+    *size = (uint32_t)strtoul(d, NULL, 10);
+    return *size ? 0 : -1;
+}
+
+static int64_t size_of(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode) ? (int64_t)st.st_size : -1;
+}
+
+int bootup_release(const char *card, bootup_release_t *r)
+{
+    char p[1024], line[128];
+    memset(r, 0, sizeof *r);
+    snprintf(p, sizeof p, "%s/fathom/boot/h2boot.txt", card);
+    FILE *f = fopen(p, "re");
+    if (!f) return -1;
+    int have = 0, bad = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!strncmp(line, "id=", 3)) {
+            if (!bootup_id_ok(line + 3) || (have & 1)) bad = 1;
+            else snprintf(r->id, sizeof r->id, "%s", line + 3);
+            have |= 1;
+        } else if (!strncmp(line, "erosq=", 6)) {
+            if (crc_and_size(line + 6, &r->erosq_crc, &r->erosq_size) || (have & 2)) bad = 1;
+            have |= 2;
+        } else if (!strncmp(line, "uimage=", 7)) {
+            if (crc_and_size(line + 7, &r->image_crc, &r->image_size) || (have & 4)) bad = 1;
+            have |= 4;
+        }
+    }
+    fclose(f);
+    if (bad || have != 7) return -1;
+    snprintf(p, sizeof p, "%s/fathom/boot/bootloader.erosq", card);
+    if (size_of(p) != (int64_t)r->erosq_size) return -1;
+    snprintf(p, sizeof p, "%s/fathom/boot/h2boot.uimage", card);
+    return size_of(p) == (int64_t)r->image_size ? 0 : -1;
+}
+
+/* The value of " key" in a command line, "" if it isn't a word of it */
+static void cmdline_word(const char *line, const char *key, char *out, size_t cap)
+{
+    size_t k = strlen(key);
+    out[0] = '\0';
+    for (const char *s = line; s && *s; ) {
+        while (*s == ' ' || *s == '\t' || *s == '\n') s++;
+        size_t n = strcspn(s, " \t\n");
+        if (n > k && !strncmp(s, key, k) && n - k < cap) {
+            memcpy(out, s + k, n - k);
+            out[n - k] = '\0';
+            return;                                 /* (the first: h2boot's own come before the card's) */
+        }
+        s += n;
+    }
+}
+
+void bootup_cmdline(const char *line, char *id, size_t id_cap, char *word, size_t word_cap)
+{
+    cmdline_word(line, "fathom.h2boot=", id, id_cap);
+    if (!bootup_id_ok(id)) id[0] = '\0';
+    cmdline_word(line, "fathom.blinstall=", word, word_cap);
+}
+
+int bootup_usb(const char *line)
+{
+    char v[8];
+    cmdline_word(line, "fathom.usb=", v, sizeof v);
+    return !strcmp(v, "1");
+}
+
+int bootup_differs(const bootup_release_t *r, const char *running, const char *word)
+{
+    if (word[0] && strcmp(word, "done") && strcmp(word, "same")) return 1;     /* (the flash's: not known, and not this) */
+    return strcmp(r->id, running) != 0;
+}
+
+/* A file's CRC-32 (zlib's), -1 if it can't be read whole or isn't `size` long */
+static int file_crc_is(const char *path, uint32_t size, uint32_t want)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    unsigned char *b = malloc(32768);
+    uLong crc = crc32(0L, Z_NULL, 0);
+    uint64_t total = 0;
+    ssize_t k = -1;
+    while (b && (k = read(fd, b, 32768)) > 0) {
+        crc = crc32(crc, b, (uInt)k);
+        total += (uint64_t)k;
+    }
+    free(b);
+    close(fd);
+    return b && k == 0 && total == size && (uint32_t)crc == want ? 0 : -1;
+}
+
+/* Whether a system image is no kernel but an h2boot to start from the card:
+ * a uImage named "h2boot <id>" (as bootinstall.c's bi_chain_id reads it). id
+ * may be NULL. */
+static int is_h2boot(const char *path, char id[BOOTUP_ID_MAX + 1])
+{
+    unsigned char h[64];
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, h, sizeof h);
+    close(fd);
+    if (n != 64 || h[0] != 0x27 || h[1] != 0x05 || h[2] != 0x19 || h[3] != 0x56 || memcmp(h + 32, "h2boot ", 7)) return 0;
+    char name[33];
+    memcpy(name, h + 32, 32);
+    name[32] = '\0';
+    if (!bootup_id_ok(name + 7)) return 0;
+    if (id) snprintf(id, BOOTUP_ID_MAX + 1, "%s", name + 7);
+    return 1;
+}
+
+/* The card as it was before bootup_arm, from wherever arming, the start or
+ * a cut left it. Each step only if there is something for it to do, nothing
+ * renamed onto a name that is there (exFAT can keep both), and the marker
+ * last: while it is there the next start comes here again. It stays there
+ * when a step didn't take (a card that refused it): h2boot starts the
+ * kernel from beside its place, and the next start does the rest. */
+static void bootup_clear(const char *card)
+{
+    char now[1024], prev[1024], older[1024], p[1024], mods_prev[1024], mods_older[1024];
+    snprintf(now, sizeof now, "%s/uImage", card);
+    snprintf(prev, sizeof prev, "%s/uImage.prev", card);
+    snprintf(older, sizeof older, "%s/uImage.older", card);
+    snprintf(mods_prev, sizeof mods_prev, "%s/fathom/wifi/modules.prev", card);
+    snprintf(mods_older, sizeof mods_older, "%s/fathom/wifi/modules.older", card);
+    /* The new h2boot still in the kernel's place (it never put it back: a
+     * start by the menu's "previous system", or none at all) */
+    if (is_h2boot(now, NULL) && file_exists(prev) && !is_h2boot(prev, NULL)) {
+        unlink(now);                                /* (a cut after this: no /uImage, and h2boot starts /uImage.prev) */
+        rename(prev, now);
+    } else if (!file_exists(now) && file_exists(prev) && !is_h2boot(prev, NULL)) {
+        rename(prev, now);
+    }
+    /* ... or set aside by h2boot's way back, or by Linux's (cardboot.sh) */
+    snprintf(p, sizeof p, "%s/uImage.failed", card);
+    if (is_h2boot(p, NULL)) unlink(p);
+    snprintf(p, sizeof p, "%s/uImage.new", card);
+    unlink(p);
+    snprintf(p, sizeof p, "%s/uImage.new.part", card);
+    unlink(p);
+    /* The kernel not back in its place: nothing more, or the one from
+     * before the last update would be taken for somebody's below */
+    if (!file_exists(now) && file_exists(prev)) {
+        sync();
+        return;
+    }
+    /* The kernel and modules from before the last update, where they were.
+     * (With a /uImage.prev there all the same, somebody's: that one stays.) */
+    if (file_exists(older)) {
+        if (file_exists(prev)) unlink(older);
+        else rename(older, prev);
+    }
+    if (file_exists(mods_older)) {
+        if (file_exists(mods_prev)) update_remove_tree(mods_older);
+        else rename(mods_older, mods_prev);
+    }
+    /* What the way back said: it was the new h2boot that didn't start, not a system */
+    snprintf(p, sizeof p, "%s/fathom/boot-fell-back", card);
+    unlink(p);
+    sync();
+    if (file_exists(older) || file_exists(mods_older)) return;
+    snprintf(p, sizeof p, "%s/fathom/boot-install", card);
+    unlink(p);
+    sync();
+}
+
+int bootup_arm(const char *card, int dry)
+{
+    char image[1024], erosq[1024], marker[1024], now[1024], prev[1024], older[1024], fresh[1024], p[1024];
+    char mods_prev[1024], mods_older[1024], boot_new[1024], id[BOOTUP_ID_MAX + 1];
+    bootup_release_t r;
+    snprintf(image, sizeof image, "%s/fathom/boot/h2boot.uimage", card);
+    snprintf(erosq, sizeof erosq, "%s/fathom/boot/bootloader.erosq", card);
+    snprintf(marker, sizeof marker, "%s/fathom/boot-install", card);
+    snprintf(now, sizeof now, "%s/uImage", card);
+    snprintf(prev, sizeof prev, "%s/uImage.prev", card);
+    snprintf(older, sizeof older, "%s/uImage.older", card);
+    snprintf(fresh, sizeof fresh, "%s/uImage.new", card);
+    snprintf(mods_prev, sizeof mods_prev, "%s/fathom/wifi/modules.prev", card);
+    snprintf(mods_older, sizeof mods_older, "%s/fathom/wifi/modules.older", card);
+    snprintf(boot_new, sizeof boot_new, "%s/fathom/boot-new", card);
+
+    /* The release's files, whole: what h2boot.txt names, each to the byte,
+     * and the image the h2boot it says it is */
+    if (bootup_release(card, &r)) return BOOTUP_ERR_FILES;
+    if (file_crc_is(image, r.image_size, r.image_crc) || file_crc_is(erosq, r.erosq_size, r.erosq_crc)) return BOOTUP_ERR_FILES;
+    if (!is_h2boot(image, id) || strcmp(id, r.id)) return BOOTUP_ERR_FILES;
+    /* Nothing else on trial or half undone, and a kernel to go back to */
+    static const char *const busy[] = {"boot-new", "boot-try1", "boot-try2", "boot-back", "boot-fell-back", "boot-install",
+                                       "update/INSTALLING"};
+    for (size_t i = 0; i < sizeof busy / sizeof busy[0]; i++) {
+        snprintf(p, sizeof p, "%s/fathom/%s", card, busy[i]);
+        if (file_exists(p)) return BOOTUP_ERR_BUSY;
+    }
+    if (size_of(now) < 64 || is_h2boot(now, NULL)) return BOOTUP_ERR_BUSY;
+
+    /* The marker first: from here on a start clears up whatever is left
+     * (bootup_finish), and so does every way out of this below. */
+    char text[128];
+    snprintf(text, sizeof text, "id=%s\nerosq=%08x %u\n%s", r.id, (unsigned)r.erosq_crc, (unsigned)r.erosq_size, dry ? "dry=1\n" : "");
+    int why = BOOTUP_ERR_WRITE;
+    if (write_marker(marker, text)) { unlink(marker); return BOOTUP_ERR_WRITE; }
+    /* The new h2boot beside the kernel, whole and on the card */
+    unlink(fresh);
+    if (copy_file(image, fresh)) {
+        if (errno == ENOSPC || errno == EDQUOT) why = BOOTUP_ERR_SPACE;
+        goto undo;
+    }
+    /* The kernel and modules from before the last update out of the way */
+    unlink(older);
+    update_remove_tree(mods_older);
+    if (file_exists(prev) && rename(prev, older)) goto undo;
+    if (file_exists(mods_prev) && rename(mods_prev, mods_older)) goto undo;
+    /* h2boot's count of starts on an exFAT card, and the marker it counts
+     * by on any: without it a new h2boot that doesn't come up would be
+     * started for ever. On the card before the kernel moves. */
+    snprintf(p, sizeof p, "%s/fathom/boot-count", card);
+    count_zero(p);
+    if (write_marker(boot_new, "a new h2boot, started from the card: tried twice, then the kernel beside it\n")) goto undo;
+    sync();
+    /* The kernel beside it, the new h2boot in its place. A cut between the
+     * two: no /uImage, and h2boot starts /uImage.prev, which is the kernel. */
+    if (rename(now, prev)) goto undo_new;
+    if (rename(fresh, now)) goto undo_new;
+    sync();
+    return BOOTUP_OK;
+
+  undo_new:
+    unlink(boot_new);
+  undo:
+    fprintf(stderr, "bootloader: can't set the card up for the new one: %s\n", strerror(errno));
+    bootup_clear(card);
+    return why;
+}
+
+int bootup_finish(const char *card, const char *running, const char *word)
+{
+    char marker[1024];
+    snprintf(marker, sizeof marker, "%s/fathom/boot-install", card);
+    if (!file_exists(marker)) return BOOTUP_NONE;
+    /* (the new h2boot set aside by a way back: it started, but its menu's
+     * "Linux (previous system)" was taken, and nothing was written) */
+    char failed[1024];
+    snprintf(failed, sizeof failed, "%s/uImage.failed", card);
+    int went_back = is_h2boot(failed, NULL);
+    bootup_clear(card);
+    if (!word || !word[0]) {
+        bootup_release_t r;
+        return !went_back && running && running[0] && bootup_release(card, &r) == 0 && !strcmp(r.id, running) ? BOOTUP_DONE
+                                                                                                                 : BOOTUP_NOT_STARTED;
+    }
+    if (!strcmp(word, "done")) return BOOTUP_DONE;
+    if (!strcmp(word, "same")) return BOOTUP_SAME;
+    if (!strcmp(word, "dry-same") || !strcmp(word, "dry-differs")) return BOOTUP_TRIAL;
+    if (!strcmp(word, "broken")) return BOOTUP_BROKEN;
+    return BOOTUP_UNCHANGED;
 }

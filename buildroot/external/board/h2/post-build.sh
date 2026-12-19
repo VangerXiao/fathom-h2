@@ -175,7 +175,10 @@ wprogs_in=$staged_in
 mods=$(find "$t/lib/modules" -name '*.ko' 2>/dev/null || true)   # (none once an earlier run removed the folder)
 if [ -n "$mods" ]; then
     mkdir -p "$wnew/modules"
-    for m in $mods; do cp "$m" "$wnew/modules/"; done
+    for m in $mods; do
+        case "$m" in */loop.ko) continue ;; esac     # (the exFAT tests' own: linux.fragment; taken from the build tree by hand)
+        cp "$m" "$wnew/modules/"
+    done
 elif [ -d "$wifi/modules" ]; then
     mkdir -p "$wnew" && cp -r "$wifi/modules" "$wnew/"
 fi

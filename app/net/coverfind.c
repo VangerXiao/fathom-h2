@@ -87,6 +87,13 @@ static void strip_editions(const char *in, char *out, size_t cap)
     out[o] = '\0';
 }
 
+void cf_title_plain(const char *in, char *out, size_t cap)
+{
+    strip_editions(in ? in : "", out, cap);
+    size_t n = strlen(out);
+    while (n && out[n - 1] == ' ') out[--n] = '\0';
+}
+
 void cf_norm(const char *in, int title, char *out, size_t cap)
 {
     char buf[512];
@@ -265,6 +272,7 @@ static void cf_rate(const cf_album_t *a, cf_match_t *m)
     score += (m->relevance > 0 ? m->relevance : 0) / 25;   /* (0-4: the source's own order, for ties) */
     m->score = score;
     m->sure = artist_same && title_same && year_fits;
+    m->fits = (artist_same || artist_part) && title_same;   /* ("Homogenic (Live)" isn't Homogenic: Apple's only answer for it, 2026-12-16) */
 }
 
 int cf_pick(const cf_album_t *a, const cf_match_t *m, int n)
@@ -289,8 +297,9 @@ int cf_pick(const cf_album_t *a, const cf_match_t *m, int n)
 /* ---------- the worker ---------- */
 
 typedef struct {
-    int state;                 /* 0 not asked, 1 asked, 2 here, -1 none, -2 couldn't be fetched */
+    int state;                 /* 0 not asked, 1 asked, 2 here, -2 couldn't be fetched (one with none: its match goes) */
     uint16_t *large, *small;
+    int slot;                  /* its file's number (find_file): its own while matches before it go */
 } pic_t;
 
 static struct {
@@ -327,18 +336,22 @@ static struct {
     volatile int dl_stop;
     struct { int64_t id; uint16_t *large, *small; } kept[4];
     int n_kept;
-    int64_t last_mb_ms;
 } C = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .done_cv = PTHREAD_COND_INITIALIZER,
      .find_state = -1, .load_req = -1};
 
 static http_get_fn g_fetch_once = http_get_public;      /* (meant to stay public: http.h) */
 static http_download_fn g_download_once = http_download_public;
 static int g_mb_gap_ms = 1100;
+/* Apple's search answers about 20 questions a minute from one address: Find missing covers, which
+ * asks it for album after album, leaves this long between two (a find from a menu asks at once) */
+static int g_apple_gap_ms = 3100;
+static int64_t g_apple_next_ms;                  /* (the worker's own: no other thread asks Apple) */
 static int g_retry_ms[3] = {2000, 3000, 5000};   /* between tries (a picture's: the first two) */
 
 void cf_set_fetch(http_get_fn fn) { g_fetch_once = fn ? fn : http_get_public; }
 void cf_set_download(http_download_fn fn) { g_download_once = fn ? fn : http_download_public; }
 void cf_set_mb_gap_ms(int ms) { g_mb_gap_ms = ms; }
+void cf_set_apple_gap_ms(int ms) { g_apple_gap_ms = ms; }
 void cf_set_retry_ms(int ms) { g_retry_ms[0] = g_retry_ms[1] = g_retry_ms[2] = ms; }
 
 static int wait_ms(int ms, const volatile int *abort)
@@ -350,19 +363,52 @@ static int wait_ms(int ms, const volatile int *abort)
     return flag_get(abort) || flag_get(&C.stop);
 }
 
+/* MusicBrainz's turn, for everything in the player that asks it (the covers
+ * here, an artist's info: net/artistinfo.c): one request at most every
+ * g_mb_gap_ms, counted from the last one's answer, whoever asked. _begin
+ * waits for the turn and takes it (-1: given up, abort or stop set
+ * meanwhile; both may be NULL); _end is called with the answer. */
+static pthread_mutex_t g_mb_mu = PTHREAD_MUTEX_INITIALIZER;
+static int64_t g_mb_next_ms;
+
+int cf_mb_begin(const volatile int *abort, const volatile int *stop)
+{
+    if (g_mb_gap_ms <= 0) return 0;
+    pthread_mutex_lock(&g_mb_mu);
+    int64_t now = clock_ms(), at = g_mb_next_ms > now ? g_mb_next_ms : now;
+    g_mb_next_ms = at + g_mb_gap_ms;               /* (the next one's turn, should it ask before this one's answer) */
+    pthread_mutex_unlock(&g_mb_mu);
+    while (clock_ms() < at) {
+        if (flag_get(abort) || flag_get(stop)) return -1;
+        struct timespec ts = {0, 50 * 1000 * 1000L};
+        nanosleep(&ts, NULL);
+    }
+    return flag_get(abort) || flag_get(stop) ? -1 : 0;
+}
+
+void cf_mb_end(void)
+{
+    pthread_mutex_lock(&g_mb_mu);
+    int64_t next = clock_ms() + g_mb_gap_ms;
+    if (next > g_mb_next_ms) g_mb_next_ms = next;
+    pthread_mutex_unlock(&g_mb_mu);
+}
+
 /* An answer, tried up to 3 times (MusicBrainz says it's busy now and then:
  * HTTP 503; a home router's name lookup fails now and then) */
-static long fetch(const char *url, char *buf, size_t cap, const volatile int *abort, int mb)
+static long fetch(const char *url, char *buf, size_t cap, const volatile int *abort, int mb, int paced)
 {
     long n = -1;
     int tries = mb ? 4 : 3;                      /* (MusicBrainz says it's busy more often: 503) */
     for (int i = 0; i < tries; i++) {
-        if (mb && g_mb_gap_ms > 0) {             /* once a second at most, as MusicBrainz asks */
-            int64_t since = clock_ms() - C.last_mb_ms;
-            if (since < g_mb_gap_ms && wait_ms((int)(g_mb_gap_ms - since), abort)) return -1;
+        if (mb && cf_mb_begin(abort, &C.stop)) return -1;   /* once a second at most, as MusicBrainz asks */
+        if (!mb && paced && g_apple_gap_ms > 0) {  /* (the batch: Apple's turn waited for) */
+            int64_t left = g_apple_next_ms - clock_ms();
+            if (left > 0 && wait_ms((int)left, abort)) return -1;
         }
         n = g_fetch_once(url, buf, cap, abort);
-        if (mb) C.last_mb_ms = clock_ms();
+        if (mb) cf_mb_end();
+        else g_apple_next_ms = clock_ms() + g_apple_gap_ms;
         if (n >= 0 || n == -2 || n == -3 || i == tries - 1 || wait_ms(g_retry_ms[i], abort)) break;   /* (-3: not there) */
     }
     return n;
@@ -407,8 +453,9 @@ static int64_t download(const char *url, const char *path, const volatile int *a
 }
 
 /* One search's matches for a (mb: MusicBrainz's, else Apple's), best first
- * (at most max): how many, or -1 if it couldn't be asked */
-static int search_one(const cf_album_t *a, int mb, cf_match_t *out, int max, const volatile int *abort)
+ * (at most max): how many, or -1 if it couldn't be asked. paced: one of many
+ * in a row (the batch), which waits its turn with Apple. */
+static int search_one(const cf_album_t *a, int mb, cf_match_t *out, int max, const volatile int *abort, int paced)
 {
     char url[1600];
     char *buf = malloc(ANSWER_MAX);
@@ -416,7 +463,7 @@ static int search_one(const cf_album_t *a, int mb, cf_match_t *out, int max, con
     if (!buf) return -1;
     if (mb) cf_mb_url(a, url, sizeof url);
     else cf_apple_url(a, url, sizeof url);
-    long len = fetch(url, buf, ANSWER_MAX, abort, mb);
+    long len = fetch(url, buf, ANSWER_MAX, abort, mb, paced);
     int k = len <= 0 ? -1 : mb ? cf_parse_mb(buf, (size_t)len, a, tmp, CF_MAX) : cf_parse_apple(buf, (size_t)len, a, tmp, CF_MAX);
     free(buf);
     int n = 0;
@@ -424,15 +471,26 @@ static int search_one(const cf_album_t *a, int mb, cf_match_t *out, int max, con
     return k < 0 ? -1 : n;
 }
 
-/* Both searches' matches for a, best first (at most max): how many, or -1
- * if neither could be asked */
+/* The matches for a (at most max): how many, or -1 if nobody could be
+ * asked. Apple's; MusicBrainz is asked only when Apple doesn't have the
+ * album (asked for one it doesn't sell, it answers with nothing, or with
+ * the artist's other albums and its live one: those stay, after
+ * MusicBrainz's better ones),
+ * or couldn't be asked. It was
+ * MusicBrainz first and then Apple, both always: MusicBrainz says it's busy
+ * (503) to more than half of the questions at times, and a quarter of what
+ * it finds has no picture in the Cover Art Archive, where Apple answered
+ * every one of twenty albums tried with a picture, in a fifth of the time
+ * (2026-12-16; the owner: "Yes, build it"). What Apple doesn't sell
+ * (bootlegs, an album put out by its own band) is still MusicBrainz's. */
 static int search(const cf_album_t *a, cf_match_t *out, int max, const volatile int *abort)
 {
-    int n = 0, asked = 0;
-    int k = search_one(a, 1, out, max, abort);
+    int n = 0, asked = 0, has_it = 0;
+    int k = search_one(a, 0, out, max, abort, 0);
     if (k >= 0) { asked = 1; n = k; }
-    if (!flag_get(abort) && !flag_get(&C.stop)) {
-        k = search_one(a, 0, out + n, max - n, abort);
+    for (int i = 0; i < n; i++) has_it += out[i].fits;
+    if (!has_it && !flag_get(abort) && !flag_get(&C.stop)) {
+        k = search_one(a, 1, out + n, max - n, abort, 0);
         if (k >= 0) { asked = 1; n += k; }
     }
     if (flag_get(abort) || flag_get(&C.stop) || !asked) return -1;
@@ -483,6 +541,7 @@ static void drop_pics(void)
         free(C.pic[k].small);
         C.pic[k].large = C.pic[k].small = NULL;
         C.pic[k].state = 0;
+        C.pic[k].slot = k;
     }
 }
 
@@ -507,20 +566,41 @@ static void do_find(unsigned gen, cf_album_t a)
     pthread_mutex_unlock(&C.mu);
 }
 
+/* Match k's picture fetched. One that has none (the Cover Art Archive has no
+ * picture for many of MusicBrainz's albums: 404), or none that can be a cover
+ * (too big, not a picture), isn't a match to choose from: it goes from the
+ * list, and the ones after it move up (it stayed, as "No picture", and a
+ * list could be mostly those: the owner, 2026-12-16). Only this thread takes
+ * a match away, so k is the same match from start to end here. */
 static void do_load(unsigned gen, int k)
 {
     char url[512], path[600];
     pthread_mutex_lock(&C.mu);
     int ok = gen == C.gen && k < C.n;
+    int slot = ok ? C.pic[k].slot : 0;
     if (ok) snprintf(url, sizeof url, "%s", C.m[k].image);
     pthread_mutex_unlock(&C.mu);
     if (!ok) return;
-    find_file(k, path, sizeof path);
+    find_file(slot, path, sizeof path);
     uint16_t *large, *small;
     int r = picture(url, path, &C.find_abort, &large, &small);
     pthread_mutex_lock(&C.mu);
-    if (gen == C.gen) {
-        C.pic[k].state = r == 0 ? 2 : r == -1 ? -1 : -2;
+    if (gen == C.gen && r == -1) {
+        for (int i = k; i + 1 < C.n; i++) {
+            C.m[i] = C.m[i + 1];
+            C.pic[i] = C.pic[i + 1];
+        }
+        C.n--;
+        C.pic[C.n] = (pic_t){.slot = slot};          /* (its number, for a match of a later find) */
+        if (C.load_req > k) C.load_req--;
+        if (C.shown > k || (C.shown == C.n && C.shown > 0)) C.shown--;
+        /* the one in its place, when that's the one shown: fetched now, not at the screen's next look */
+        if (C.shown == k && k < C.n && C.load_req < 0 && C.pic[k].state == 0) {
+            C.pic[k].state = 1;
+            C.load_req = k;
+        }
+    } else if (gen == C.gen) {
+        C.pic[k].state = r == 0 ? 2 : -2;
         C.pic[k].large = large;
         C.pic[k].small = small;
         large = small = NULL;
@@ -561,13 +641,14 @@ static int do_batch_one(const cf_album_t *a)
     pthread_mutex_unlock(&C.mu);
     if (kept_meanwhile || (library_found_cover_path(a->key, "none", none, sizeof none) == 0 && stat(none, &st) == 0))
         return 1;
-    /* Each source's sure match, MusicBrainz's first. Apple is asked only when
-     * MusicBrainz had none, or none whose picture could be had: for most
-     * albums one lookup (and one more TLS connection) fewer. */
+    /* Each source's sure match, Apple's first (search, above, says why).
+     * MusicBrainz is asked only when Apple had none, or none whose picture
+     * could be had: for most albums one lookup fewer. Apple's turn is waited
+     * for (fetch: about 20 a minute). */
     cf_match_t m[CF_MAX * 2];
     int n = 0, asked = 0, kept = 0;
     for (int s = 0; s < 2 && !kept && !flag_get(&C.batch_abort) && !flag_get(&C.stop); s++) {
-        int k = search_one(a, s == 0, m + n, CF_MAX, &C.batch_abort);
+        int k = search_one(a, s == 1, m + n, CF_MAX, &C.batch_abort, 1);
         if (flag_get(&C.batch_abort) || flag_get(&C.stop)) return -1;
         if (k < 0) continue;                           /* (couldn't be asked: the other may) */
         asked = 1;
@@ -827,9 +908,11 @@ int cf_find_keep(int k, uint16_t *large, uint16_t *small)
 {
     char key[512], from[600], to[1200], none[1200];
     int64_t id = 0;
+    int slot = 0;
     pthread_mutex_lock(&C.mu);
     int ok = C.find_state == 1 && k >= 0 && k < C.n && C.pic[k].state == 2;
     if (ok) {
+        slot = C.pic[k].slot;
         memcpy(large, C.pic[k].large, (size_t)LIB_ART_LARGE * LIB_ART_LARGE * 2);
         memcpy(small, C.pic[k].small, (size_t)LIB_ART_SMALL * LIB_ART_SMALL * 2);
         snprintf(key, sizeof key, "%s", C.album.key);
@@ -837,7 +920,7 @@ int cf_find_keep(int k, uint16_t *large, uint16_t *small)
     }
     pthread_mutex_unlock(&C.mu);
     if (!ok) return -1;
-    find_file(k, from, sizeof from);
+    find_file(slot, from, sizeof from);
     /* (with the lock, and noted for a batch under way: it won't put its own over this) */
     pthread_mutex_lock(&C.mu);
     int r = library_found_cover_path(key, "jpg", to, sizeof to) || file_replace(from, to) ? -1 : 0;

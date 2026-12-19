@@ -72,7 +72,15 @@ void update_announce(void)
 
 /* The player is up: an update's new kernel started (h2boot, bootloader/
  * fathom/bootpick.c, gives it two starts to get here before going back to the
- * one before); or it didn't, and the H2 went back: said once. */
+ * one before); or it didn't, and the H2 went back: said once.
+ * On a card h2boot only reads (exFAT) the same markers are counted on by
+ * Linux, at each start (usr/lib/fathom/cardboot.sh), and it is the old system
+ * itself, started from uImage.prev, that puts its files back and leaves
+ * boot-fell-back. What the player does is the same on both. One more marker
+ * there, fathom/boot-back ("going back has begun"), is cardboot.sh's alone:
+ * never deleted here. It keeps h2boot on the kernel from before until the
+ * files are in place, and a player that took it away half-way would leave
+ * that kernel with the other one's modules. */
 /* An update's kernel started: its markers go as soon as the screen is up, not
  * after the library has opened. Bringing a big library up to date (a minute
  * and more, once, after an update) or a first scan came before, and forcing
@@ -80,8 +88,24 @@ void update_announce(void)
  * under the new player. */
 void boot_started(void)
 {
-    static const char *const tried[] = {"boot-new", "boot-try1", "boot-try2"};
+    static const char *const tried[] = {"boot-new", "boot-try1", "boot-try2"};   /* (not boot-back: see above) */
     char p[300];
+    /* Not the new system: the one before, started by h2boot from beside it on
+     * an exFAT card (fathom.boot=ro,prev). cardboot.sh has put its files back
+     * and taken the markers already; if it couldn't (the card came up too late
+     * for it), they stay, so the next start goes back again, and not to the
+     * kernel that failed for good. */
+    char line[4200] = "";
+    FILE *f = fopen("/proc/cmdline", "re");
+    if (f) {
+        if (!fgets(line, sizeof line, f)) line[0] = '\0';
+        fclose(f);
+    }
+    const char *w = strstr(line, "fathom.boot=ro,prev");
+    if (w && (w == line || w[-1] == ' ') && strchr(" ,\n", w[19])) {    /* (the end, too) */
+        fprintf(stderr, "update: started as the previous system: the markers left to cardboot\n");
+        return;
+    }
     for (size_t i = 0; i < sizeof tried / sizeof tried[0]; i++) {
         snprintf(p, sizeof p, CARD_DIR "/fathom/%s", tried[i]);
         if (!unlink(p)) fprintf(stderr, "update: the new system started (%s)\n", tried[i]);
@@ -195,12 +219,188 @@ void boot_markers(void)
     boot_started();
     snprintf(p, sizeof p, CARD_DIR "/fathom/boot-fell-back");
     if (!access(p, F_OK)) {
-        fprintf(stderr, "update: the new system didn't start twice: h2boot went back to the one before\n");
-        /* (only the kernel and its Wi-Fi modules went back: the player is the new one) */
-        ui_toast("The new system didn't start, so the player kept the one before. Fathom itself is up to date.", 8000);
+        /* Its first word "asked": the recovery menu's "Linux (previous
+         * system)" (bootpick.c, cardboot.sh), not an update that failed */
+        char why[16] = "";
+        FILE *f = fopen(p, "r");
+        if (f) {
+            if (!fgets(why, sizeof why, f)) why[0] = 0;
+            fclose(f);
+        }
+        if (!strncmp(why, "asked", 5)) {
+            fprintf(stderr, "update: the system from before, asked for in the bootloader menu, is back in place\n");
+            ui_toast("The previous system is back, as chosen in the bootloader menu.", 6000);   /* (the menu's words) */
+        } else {
+            fprintf(stderr, "update: the new system didn't start twice: h2boot went back to the one before\n");
+            /* (only the kernel and its Wi-Fi modules went back: the player is the new one) */
+            ui_toast("The new system didn't start, so the player kept the one before. Fathom itself is up to date.", 8000);
+        }
         unlink(p);
     }
     player_fell_back();
+}
+
+/* ---- a newer bootloader (Settings > About > Update bootloader) ----
+ * The bootloader, h2boot, is in the H2's flash, which Linux can't reach: an
+ * update over Wi-Fi leaves it as it is. A release brings what a new one
+ * needs to install itself in the card's fathom/boot/, and the row is there
+ * while that one isn't the one in the flash (the kernel's command line says
+ * which started it). Asked to, the player sets the card up (net/update.c,
+ * bootup_arm) and restarts: the h2boot in the flash starts the new one from
+ * the card as it would a kernel, the new one writes itself to the flash and
+ * starts the system, and the start after that says here what came of it
+ * (bootloader/fathom/bootinstall.c has the whole of it).
+ *
+ * Offered only where a new h2boot that doesn't come up is undone by the one
+ * in the flash by itself, after two starts: one that says which it is (it
+ * has this), or one that has left fathom/stock-version on the card (0.10.0's
+ * and later: the way back from an update that won't start came with
+ * 0.9.0's). With an older one the card would need a computer.
+ *
+ * The write takes a second or two, and a start: not below this, unless on
+ * power. A file fathom/boot-install-dry on the card makes it a trial:
+ * everything but the write. */
+#define BOOTLOADER_MIN_BATTERY 30   /* % */
+
+static int g_bl_ready;
+static char g_bl_running[BOOTUP_ID_MAX + 8], g_bl_word[32];
+
+int hook_bootloader_ready(void) { return g_bl_ready; }
+
+/* The card set up for the new one, and the restart (by itself: what goes
+ * wrong is only logged, and the About row stays) */
+static void bootloader_install(int by_itself)
+{
+    int dry = access(CARD_DIR "/fathom/boot-install-dry", F_OK) == 0;
+    int r = bootup_arm(CARD_DIR, dry);
+    if (r != BOOTUP_OK) {
+        fprintf(stderr, "bootloader: the card not set up for the new one (%d)\n", r);
+        if (!by_itself)
+            ui_toast(r == BOOTUP_ERR_SPACE ? "No room on the card for the bootloader update"
+                     : r == BOOTUP_ERR_BUSY ? "An update is still settling in. Restart the player and try again."
+                     : r == BOOTUP_ERR_WRITE ? "The card can't be written"
+                                             : "The bootloader update's files on the card are damaged", 5000);
+        return;
+    }
+    fprintf(stderr, "bootloader: the card set up for the new one%s%s, restarting\n", dry ? " (a trial: nothing is written)" : "",
+            by_itself ? " (by itself, after an update)" : "");
+    /* (tried: never again by itself, whatever comes of it; bootloader_auto_poll has set it already) */
+    bootup_release_t rel;
+    if (!by_itself && bootup_release(CARD_DIR, &rel) == 0) settings_set("update.bootloader_auto", rel.id);
+    g_powering_off = 1;
+    save_state(1);
+    screen_set(1);
+    lv_obj_t *msg = by_itself
+        ? ui_message_screen("Finishing the update", "The player restarts to update its bootloader, and starts again. Don't turn it off.")
+        : ui_message_screen("Restarting", "The player updates its bootloader and starts again. Don't turn it off.");
+    if (restart_now() == 0) return;
+    /* (no restart: the card as it was, and the player as it was, Power-hold included) */
+    bootup_finish(CARD_DIR, "", "");
+    if (msg) lv_obj_delete(msg);
+    g_powering_off = 0;
+    ui_toast("The player couldn't restart. Nothing has changed.", 5000);
+}
+
+void hook_bootloader_do(void)
+{
+    if (!g_charging && g_bat_pct >= 0 && g_bat_pct < BOOTLOADER_MIN_BATTERY) {
+        ui_toast("Charge the player to 30 % or plug it in first", 3000);
+        return;
+    }
+    if (updater_busy() || uninstaller_pending()) {
+        ui_toast("Not while an update or Uninstall Fathom is waiting", 3000);
+        return;
+    }
+    bootloader_install(0);
+}
+
+/* ---- the bootloader updated by itself ----
+ * An update that brings a new bootloader installs it too: at the start after
+ * the update (any start that finds on the card one the flash doesn't have,
+ * not tried this way before), BOOTLOADER_AUTO_MS in and once What's new (or
+ * any panel over the screen) is closed, the player does what Update
+ * bootloader does, saying why. Only with nothing playing, nothing else
+ * waiting (an update, Uninstall Fathom), not in USB drive or DAC mode or on
+ * the charging screen, and on power or with BOOTLOADER_MIN_BATTERY; if not,
+ * at a later start. Once for each new one (update.bootloader_auto: the one
+ * tried): one that didn't come up, or couldn't be written, is left to the
+ * About row, and the start after says what came of it as for the row. */
+#define BOOTLOADER_AUTO_MS 10000
+
+static char g_bl_auto[BOOTUP_ID_MAX + 1];  /* the one to install by itself at this start, "" none */
+
+void bootloader_auto_poll(void)
+{
+    static uint32_t since;
+    if (!since) since = clock_ms32() | 1;
+    if (!g_bl_auto[0] || clock_ms32() - since < BOOTLOADER_AUTO_MS) return;
+    if (ui_covered()) return;               /* (What's new, the first scan's panel: once they're closed) */
+    char id[sizeof g_bl_auto];
+    snprintf(id, sizeof id, "%s", g_bl_auto);
+    g_bl_auto[0] = '\0';                    /* (one look a start) */
+    player_now_t n = {0};
+    if (g_player) player_now(g_player, &n);
+    int low = !g_charging && g_bat_pct < BOOTLOADER_MIN_BATTERY;    /* (not read: as low, by itself) */
+    if (n.playing || low || g_usb_drive || g_relay || g_charge_mode || updater_busy() || uninstaller_pending() || share_busy() ||
+        packs_busy()) {
+        fprintf(stderr, "bootloader: %s left for a later start (%s)\n", id,
+                n.playing ? "playing" : low ? "battery" : g_charge_mode ? "charging screen" : "busy");
+        return;
+    }
+    settings_set("update.bootloader_auto", id);
+    settings_save();
+    bootloader_install(1);
+}
+
+/* At a start: what came of one asked for before it, said once, the card as
+ * it was before; then whether there is one to offer. Before boot_markers:
+ * the way back from a new h2boot that didn't come up leaves the same
+ * boot-fell-back an update's kernel does, and that isn't what happened. */
+void bootloader_started(void)
+{
+    char line[4200] = "";
+    FILE *f = fopen("/proc/cmdline", "re");
+    if (f) {
+        if (!fgets(line, sizeof line, f)) line[0] = '\0';
+        fclose(f);
+    }
+    bootup_cmdline(line, g_bl_running, sizeof g_bl_running, g_bl_word, sizeof g_bl_word);
+    int r = bootup_finish(CARD_DIR, g_bl_running, g_bl_word);
+    if (r != BOOTUP_NONE)
+        fprintf(stderr, "bootloader: asked to install itself: %d (it said \"%s\"; started by h2boot %s)\n", r, g_bl_word,
+                g_bl_running[0] ? g_bl_running : "from before it said which");
+    switch (r) {
+    case BOOTUP_DONE: ui_toast("The bootloader is updated", 5000); break;
+    case BOOTUP_SAME: ui_toast("The bootloader was up to date already", 5000); break;
+    case BOOTUP_TRIAL: ui_toast("Bootloader trial: it started from the card. Nothing was written.", 8000); break;
+    case BOOTUP_NOT_STARTED: ui_toast("The new bootloader didn't start. Nothing has changed.", 8000); break;
+    case BOOTUP_UNCHANGED: ui_toast("The bootloader couldn't be updated. Nothing has changed.", 8000); break;
+    case BOOTUP_BROKEN:
+        ui_toast("The bootloader couldn't be written, and the player may not start again once it's off. "
+                 "Install the bootloader from a computer: see the install guide.", 30000);
+        break;
+    default: break;
+    }
+    bootup_release_t rel;
+    /* (an h2boot loaded over USB, for a trial: the flash's is not known, and the player offers
+     * and installs nothing; the next start from the flash knows again) */
+    int usb = bootup_usb(line);
+    if (usb) fprintf(stderr, "bootloader: started by an h2boot loaded over USB: no bootloader update offered\n");
+    /* (the word stays on the command line for the whole start: a player started again after one,
+     * USB drive mode or a crash, finds r NONE, and must not offer or try again what just failed) */
+    g_bl_ready = !usb && r != BOOTUP_BROKEN && strcmp(g_bl_word, "broken") && bootup_release(CARD_DIR, &rel) == 0 &&
+                 bootup_differs(&rel, g_bl_running, g_bl_word) &&
+                 (g_bl_running[0] || access(CARD_DIR "/fathom/stock-version", F_OK) == 0);
+    g_bl_auto[0] = '\0';
+    if (g_bl_ready && r == BOOTUP_NONE && !g_bl_word[0] && strcmp(settings_get("update.bootloader_auto", ""), rel.id))
+        snprintf(g_bl_auto, sizeof g_bl_auto, "%s", rel.id);    /* (by itself: bootloader_auto_poll) */
+    /* (said once for each new one, at a start with nothing else to say about it, when it isn't
+     * about to be installed by itself) */
+    if (g_bl_ready && r == BOOTUP_NONE && !g_bl_auto[0] && strcmp(settings_get("update.bootloader_told", ""), rel.id)) {
+        ui_toast("A bootloader update is ready\nSettings > About", 5000);
+        settings_set("update.bootloader_told", rel.id);
+        settings_save();
+    }
 }
 
 /* Installed: the new kernel needs a restart, as power-off does it (init's
@@ -269,8 +469,9 @@ void uninstall_poll(void)
 }
 
 /* ---- automatic update checks (Settings > About > Check automatically) ----
- * On unless the owner turns it off (UI_UPDATE_AUTO_DEFAULT). At most once a
- * day (a failed try again after an hour: update_auto_due), only on Wi-Fi
+ * On unless the owner turns it off (UI_UPDATE_AUTO_DEFAULT). At most every
+ * 8 hours, so three times a day (UPDATE_AUTO_EVERY; a failed try again after
+ * an hour, UPDATE_AUTO_RETRY: update_auto_due), only on Wi-Fi
  * already joined and while the H2 rests: the screen off for a minute,
  * nothing playing unless it's charging, no download, network-drive transfer,
  * USB drive or DAC mode. It only asks GitHub: a newer release is said by a

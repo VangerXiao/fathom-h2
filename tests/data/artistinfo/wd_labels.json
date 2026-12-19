@@ -1,0 +1,100 @@
+{
+ "entities": {
+  "Q999999940": {
+   "type": "item",
+   "id": "Q999999940",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Santa Maria Hospital"
+    }
+   }
+  },
+  "Q999999941": {
+   "type": "item",
+   "id": "Q999999941",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Porto"
+    }
+   }
+  },
+  "Q999999942": {
+   "type": "item",
+   "id": "Q999999942",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Portugal"
+    }
+   }
+  },
+  "Q999999943": {
+   "type": "item",
+   "id": "Q999999943",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "fado"
+    }
+   }
+  },
+  "Q999999944": {
+   "type": "item",
+   "id": "Q999999944",
+   "labels": {}
+  },
+  "Q999999945": {
+   "type": "item",
+   "id": "Q999999945",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "jazz"
+    }
+   }
+  },
+  "Q999999947": {
+   "type": "item",
+   "id": "Q999999947",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Prince-Archbishopric of Somewhere"
+    }
+   }
+  },
+  "Q999999960": {
+   "type": "item",
+   "id": "Q999999960",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "musical group"
+    }
+   }
+  },
+  "Q999999961": {
+   "type": "item",
+   "id": "Q999999961",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Symphony Orchestra"
+    }
+   }
+  },
+  "Q999999970": {
+   "type": "item",
+   "id": "Q999999970",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Lisbon"
+    }
+   }
+  }
+ },
+ "success": 1
+}

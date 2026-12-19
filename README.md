@@ -2,7 +2,7 @@
 
 # Fathom
 
-Latest version: [0.28.0](https://github.com/raparc0r/fathom-h2/releases/tag/v0.28.0) released December 13th 2026
+Latest version: [0.29.0](https://github.com/raparc0r/fathom-h2/releases/tag/v0.29.0) released December 19th 2026
 
 [Features](#features) · [Themes](#themes) · [Compatibility](#compatibility) · [Installing](#installing) · [Navigation](#navigation) · [Licence](#licence) · [How it was made](#how-it-was-made)
 
@@ -67,6 +67,9 @@ I recommend you check it out: [rockbox.org](https://www.rockbox.org).
   playlists, favourites, history and search.
 - **Volume levelling**, from ReplayGain tags, or measured on the H2 when tags are missing.
 - **Battery history**, a sleep timer and automatic power-off.
+- **Artist and album info**, from Wikipedia, on the H2 (the menu button on an artist,
+  album or song).
+- **Scrobbling** to ListenBrainz or Libre.fm.
 - **Updates over Wi-Fi.** It tells you when a new version is out.
 - **SSH and SFTP**, if you like to poke around (off by default).
 
@@ -118,7 +121,7 @@ tested on one H2, but it's hard to break: the H2 can always be recovered from a 
 
 ## Installing
 
-You'll need a microSD card formatted FAT32, the H2 charged above 50 %, and the latest
+You'll need a microSD card formatted FAT32 or exFAT (as cards come from the shop), the H2 charged above 50 %, and the latest
 `fathom-h2-VERSION.zip` from [Releases](https://github.com/raparc0r/fathom-h2/releases),
 unzipped.
 

@@ -728,6 +728,7 @@ int main(void)
         podsync_set_fetch(stuck_fetch);
         cf_set_fetch(stuck_fetch);
         cf_set_mb_gap_ms(0);
+        cf_set_apple_gap_ms(0);
         cf_set_retry_ms(0);
         podsync_set_retry_waits(0, 0);
         ricon_set_fetch(polite_fetch);

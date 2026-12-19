@@ -608,14 +608,26 @@ void ui_dither_565(uint8_t *rgba, int w, int h, const uint32_t *keep, int n)
 }
 
 static lv_image_dsc_t g_logo;
+static int g_logo_hat, g_logo_hat_shown;
+
+void ui_logo_hat(int on) { g_logo_hat = on; }
+int ui_logo_hat_shown(void) { return g_logo_hat_shown; }
 
 const lv_image_dsc_t *ui_logo(void)
 {
     if (g_logo.data) return &g_logo;
     char path[600];
-    snprintf(path, sizeof path, "%s/logo.png", g_assets);
     int w, h;
-    uint8_t *px = load_png(path, &w, &h);
+    uint8_t *px = NULL;
+    if (g_logo_hat) {
+        snprintf(path, sizeof path, "%s/logo-hat.png", g_assets);
+        px = load_png(path, &w, &h);
+        g_logo_hat_shown = px != NULL;
+    }
+    if (!px) {
+        snprintf(path, sizeof path, "%s/logo.png", g_assets);
+        px = load_png(path, &w, &h);
+    }
     if (!px) return NULL;
     argb_dsc(&g_logo, w, h, px);
     return &g_logo;

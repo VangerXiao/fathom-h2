@@ -7,7 +7,7 @@
 # the player exits for it (exit code 42), so nothing has the card open.
 # Leaves /tmp/fathom-rescan for the player (new music), or a message in
 # /tmp/fathom-usbdisk.msg if the card couldn't be lent. If the card comes
-# back unusable (formatted as exFAT, fathom/ deleted), the player can't run:
+# back unusable (formatted as NTFS, fathom/ deleted), the player can't run:
 # the card-out screen until a card is put in (card_wait), not a player
 # started every 2 s from a card that hasn't one.
 
@@ -84,7 +84,7 @@ for i in 1 2 3; do
     sleep 1
 done
 if [ -z "$dev" ]; then
-    say "the card can't be mounted (not FAT?): waiting for a card"
+    say "the card can't be mounted (not FAT32 or exFAT?): waiting for a card"
     card_wait
 elif ! card_has_fathom; then
     say "the card is back ($dev), but without Fathom: waiting for a card"

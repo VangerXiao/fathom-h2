@@ -26,6 +26,7 @@
 #include "net/podcast.h"
 #include "net/podsync.h"
 #include "net/coverfind.h"
+#include "net/artistinfo.h"
 #include "net/netclock.h"
 #include "net/lyricfind.h"
 #include "core/clock.h"
@@ -142,6 +143,7 @@ typedef enum {
     ST_HOME_SCREEN, ST_N_UNREAD, ST_PACKS, ST_WRAP,
     ST_DARK_KEYS, ST_DARK_PLAY, ST_DARK_TRACK, ST_DARK_VOLUME,   /* Display > Keys with screen off, and its rows */
     ST_CLOCK_HOURS,                                              /* Interface > Clock: 24-hour or 12-hour */
+    ST_SCROBBLE,                                                 /* Library > Scrobbling: opens its page */
 } setting_t;
 
 /* The theme editor: its colours, as it names them, and its rows */
@@ -165,6 +167,12 @@ typedef enum {
     CTX_SHUFFLE_SONGS, CTX_SHUFFLE_ALBUMS, CTX_SHUFFLE_ALL_SONGS, CTX_SHUFFLE_ALL_ALBUMS,
     CTX_HOME_HIDE,            /* Menu on a Home item (not Settings): hidden, as Home screen items does */
     CTX_HOME_EDIT,            /* Menu on any Home item, last: Settings > Interface > Home screen items */
+    CTX_ARTIST_INFO,          /* an artist's menu, a song's, an album's: who they are, looked up online (ui_artistinfo.c) */
+    CTX_ALBUM_INFO,           /* an album's menu, a song's: about the album, looked up the same way, on the same screen */
+    CTX_AI_AGAIN,             /* that screen's own menu: looked up afresh, whatever is kept */
+    CTX_AI_NOT_THIS,          /* ...and: the one shown isn't who (what) is meant; the next of the name */
+    CTX_SCROB_SIGN_IN,        /* Settings > Library > Scrobbling, a service whose sign-in has run out: sign in again, */
+    CTX_SCROB_SIGN_OUT,       /* ...or sign out (twice) */
 } ctx_action_t;
 
 /* Rows of the track info screen. */
@@ -313,7 +321,11 @@ typedef enum {
     L_UNREAD,         /* Settings > Library > Files not read */
     L_FAV_MENU,       /* Home > Favourites: a row per kind of favourite that has some */
     L_NP_FAVS,        /* Now Playing > Menu > Favourites: this song, album, artist (each a favourite or not) */
-    L_DARK_KEYS       /* Settings > Display > Keys with screen off: the player's keys that act with it off */
+    L_DARK_KEYS,      /* Settings > Display > Keys with screen off: the player's keys that act with it off */
+    L_ARTIST_INFO,    /* an artist's menu > Artist info, an album's > Album info: a screen of its own (ui_artistinfo.c), no rows */
+    L_BT_ASK,         /* headphones have forgotten this player: forget them and pair again, or not now (ui_bt_forgotten) */
+    L_BL_ASK,         /* About > Update bootloader: update and restart, or not now */
+    L_SCROBBLE        /* Settings > Library > Scrobbling: ListenBrainz, Libre.fm, the plays waiting (ui_scrobble.c) */
 } list_kind_t;
 
 typedef struct {
@@ -457,6 +469,18 @@ struct ui_state {
     int64_t spin_acc;       /* a spinning cover: how far it has turned (tenths of a degree x 60000) */
     int spin_at;            /* ...and its angle as drawn, tenths of a degree */
     uint32_t spin_ms;       /* ...as last moved */
+    /* Artist info (net/artistinfo.h, ui_artistinfo.c): its body (all of it, moved up as it's scrolled), the
+     * picture across its top, the article a label a paragraph, the facts and the credits; or how the lookup stands */
+#define AI_PARAS 6
+#define AI_PIC_H 128
+    lv_obj_t *ai, *ai_body, *ai_img, *ai_name, *ai_facts, *ai_para[AI_PARAS], *ai_more, *ai_credit;
+    lv_obj_t *ai_status, *ai_note, *ai_hint;
+    uint16_t *ai_px;        /* (UI_W x AI_PIC_H, or an album's cover in it: made when a picture shows, gone with the screen: artist_info_free) */
+    lv_image_dsc_t ai_dsc;
+    int64_t ai_artist;
+    int ai_credited;        /* opened from Artists (the albums they're credited on), not Album artists */
+    int ai_scroll, ai_max;  /* how far it's scrolled, and can be */
+    int ai_drawn;           /* the lookup's state as drawn (-9: nothing yet) */
     /* Find cover (net/coverfind.h): the album, the match shown, its picture */
     lv_obj_t *cf, *cf_art, *cf_img, *cf_title, *cf_artist, *cf_meta, *cf_note, *cf_hint;
     uint16_t *cf_px;        /* (LIB_ART_LARGE square: made when a picture shows, gone with the screen: cf_px_free) */
@@ -594,6 +618,8 @@ struct ui_state {
     ui_bt_dev_t bt[16];
     int bt_n, bt_on, bt_link, wifi_link;
     char bt_busy[32], ctx_bt[18];
+    int ctx_scrob;                  /* the Scrobbling service a menu is about (CTX_SCROB_*) */
+    char bt_ask[18], bt_ask_name[64];   /* L_BT_ASK: the headphones it's about */
     int bt_back_to, bt_back_gone;   /* Settings > Bluetooth: the row to select again once Bluetooth is back on (0: none), and
                                      * that its rows have been seen to go (the H2 takes a moment to stop it) */
     /* Settings > Wi-Fi, as of the last look */
@@ -1179,11 +1205,21 @@ int render_flow(render_mode_t mode);
 /* ---------- ui_coverfind.c: covers found online ---------- */
 
 /* once Wi-Fi connects: nothing, OK again, ask the directory again, search for the podcast typed */
-enum { WT_NONE, WT_OK, WT_RDIR, WT_POD_SEARCH };
+enum { WT_NONE, WT_OK, WT_RDIR, WT_POD_SEARCH, WT_AI, WT_CF };   /* (WT_AI, WT_CF: Artist/Album info's page and Find cover's, opened at "Turn on": ai_then_run, cover_then_run) */
 void cf_px_free(void);
+void render_ai(void);
+void artist_info_open(int64_t artist, int credited);
+void album_info_open(int64_t album);
+void artist_info_free(void);
+int artist_info_key(ui_key_t k);
+int artist_info_menu(int *album);
+void artist_info_again(int not_this);
+void ai_then_run(void);
+int ai_poll(void);
 void render_cf(void);
 void cover_changed(int64_t album);
 void cover_find_open(int64_t album, int from_np);
+void cover_then_run(void);
 void cover_find_key(ui_key_t k);
 void covers_find_all(void);
 int cf_poll(void);
@@ -1282,7 +1318,7 @@ struct clock_screen {
     int typed;                         /* a field of the date or time changed */
     lv_obj_t *field[DT_FIELDS], *val[DT_FIELDS], *zfield, *zlbl, *offs, *up, *down, *hint, *title;
     lv_obj_t *ampm;                    /* on a 12-hour clock: AM or PM after the minutes (NULL: a 24-hour one) */
-    int asking;                        /* opened to ask for the zone (ui_ask_time_zone): Play or Back leaves */
+    int asking;                        /* opened to ask for the zone (ui_ask_time_zone): Back leaves; Play keeps the zone and goes on to the time */
 };
 extern struct clock_screen CK;
 void clock_close(void);
@@ -1452,7 +1488,7 @@ void run_context(ctx_action_t a);
 
 /* About's rows: the device's, then Check for updates and Check automatically
  * (with updates), Uninstall Fathom (when it can), Reset all settings. */
-enum { AB_INFO, AB_WHATSNEW, AB_TIPS, AB_CHECK, AB_AUTO, AB_UNINSTALL, AB_RESET };
+enum { AB_INFO, AB_WHATSNEW, AB_TIPS, AB_CHECK, AB_AUTO, AB_BOOTLOADER, AB_UNINSTALL, AB_RESET };
 /* How many a table has */
 #define COUNT_OF(a) ((int)(sizeof (a) / sizeof (a)[0]))
 /* The pages whose rows are settings (setting_at), as a switch's labels:
@@ -1564,12 +1600,26 @@ int row_initial(const level_t *l, int i);
 int push(list_kind_t kind, const char *title, int64_t parent);
 int stack_full(void);
 int net_or_ask(int then, const char *need);
+int net_or_wait(int then, const char *need, int on_its_way);
+#define NET_WAIT_MS 45000   /* how long a screen waits for Wi-Fi before it says it couldn't connect (as wifi_then's) */
 void pop(void);
 int push_ui(list_kind_t kind, const char *title, int64_t parent);
 int press_twice(uint32_t *armed, const char *again);
 int wheel_step(int n);
 int push_as(list_kind_t kind, const char *title, int64_t parent, int ui, int fav);
 int wifi_ask_if_off(int then);
+/* Settings > Library > Scrobbling (ui_scrobble.c) */
+void scrobble_setting_row(char *main, size_t mn, char *meta, size_t tn);
+int scrobble_count(void);
+void scrobble_row(int i, char *main, size_t mn, char *meta, size_t tn);
+const char *scrobble_help(int i);
+void scrobble_ok(int sel);
+/* Menu on a service's row: the service, when its sign-in has run out (its
+ * menu: sign in again, sign out), else -1 */
+int scrobble_menu_svc(int sel);
+void scrobble_sign_out_svc(int s);
+int scrobble_overlay_key(ui_key_t k);
+void ui_scrobble_tick(void);
 lv_obj_t *overlay_new(void);
 void overlay_close(lv_obj_t **ov);
 void update_look(void);

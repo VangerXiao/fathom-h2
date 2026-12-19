@@ -57,7 +57,10 @@ struct ui_fonts {
  * only what was changed: someone who never changed one gets a new default) */
 #define UI_COVERS_DEFAULT          1   /* display.covers: 1 Albums, 2 Songs, 3 both */
 #define UI_ALBUM_FLOW_DEFAULT      0   /* display.album_flow: albums as a cover flow (1 every list of them, 2 an artist's only) */
-#define UI_WRAP_DEFAULT            1   /* display.wrap: a list goes round, from its last row to its first and back */
+/* display.wrap: lists go round, from their last row to their first and back. 0: none; 1 (Library): the
+ * library's lists as Home opens them; 2 (All): those and what they open, Home, Settings and its pages, the
+ * menus, the Queue (wraps, ui_scroll.c) */
+#define UI_WRAP_DEFAULT            1
 #define UI_DIM_DEFAULT             1   /* display.dim: dimmed 5 s before the screen goes off */
 #define UI_ON_CHARGING_DEFAULT     0   /* display.on_charging: the screen stays on while plugged in */
 /* Settings > Display > Keys with screen off: which of the player's own keys
@@ -82,7 +85,7 @@ typedef struct ui_fonts ui_fonts_t;
 /* Settings > Bluetooth: one device, as the platform knows it. */
 /* battery: "L:90% R:90%" for headphones that report it (AirPods), else ""; battery_case "case:75%" or "" */
 typedef struct { char addr[18]; char name[64]; int paired, connected; char battery[24], battery_case[16]; } ui_bt_dev_t;
-enum { UI_BT_TOGGLE, UI_BT_SCAN, UI_BT_PRESS, UI_BT_FORGET, UI_BT_RANGE };
+enum { UI_BT_TOGGLE, UI_BT_SCAN, UI_BT_PRESS, UI_BT_FORGET, UI_BT_RANGE, UI_BT_REPAIR };
 /* Wi-Fi (Settings > Wi-Fi): the state, a network in range, what to do */
 typedef enum { UI_WIFI_OFF, UI_WIFI_ON, UI_WIFI_CONNECTING, UI_WIFI_CONNECTED } ui_wifi_state_t;
 typedef struct { int state; char ssid[33]; char ip[16]; int dbm; } ui_wifi_status_t;
@@ -242,7 +245,9 @@ typedef struct {
     /* Settings > Bluetooth (NULL: not available). bt_state: 1 on, 0 off; busy gets
      * what it's doing ("Starting", "Searching", ...) or "". bt_devices: paired
      * first, then those found nearby. bt_do: UI_BT_TOGGLE, UI_BT_SCAN, or for
-     * a device UI_BT_PRESS (pair, connect or disconnect) and UI_BT_FORGET. */
+     * a device UI_BT_PRESS (pair, connect or disconnect), UI_BT_FORGET, and
+     * UI_BT_REPAIR (forget it, look for it and pair it again: the answer
+     * to ui_bt_forgotten's question). */
     int  (*bt_state)(char *busy, size_t cap);
     int  (*bt_devices)(ui_bt_dev_t *out, int max);
     void (*bt_do)(int what, const char *addr);
@@ -298,6 +303,12 @@ typedef struct {
      * when the state changes with ui_update_changed(). */
     void (*update_state)(ui_update_t *st);
     void (*update_do)(int what);
+    /* About > Update bootloader: there while bootloader_ready gives 1 (this
+     * version of Fathom came with another bootloader than the player has,
+     * and it can install itself). bootloader_do: set the card up for it and
+     * restart; it says so itself when it can't. NULL: never there. */
+    int  (*bootloader_ready)(void);
+    void (*bootloader_do)(void);
     /* About > Uninstall Fathom (NULL hides it). uninstall_do: UI_UNI_CHECK
      * (find HiBy's update file and check it), UI_UNI_APPLY (make it ready),
      * UI_UNI_CANCEL (put it back as it was), UI_UNI_RESTART (into HiBy's recovery). The device
@@ -361,6 +372,11 @@ void ui_took(const char *what, long us);
 enum { UI_WAIT_SCREEN, UI_WAIT_SLEEP };
 void ui_waited(int what, long us);
 void ui_tick_1s(void);
+/* Scrobbling (Settings > Library): the sessions kept in the settings given to
+ * net/scrobble.h, and its sending started (data_dir: where ListenBrainz's
+ * token file is looked for; db_path: the library's; net_up: the
+ * network can be used; clock_sure: the time is the network's) */
+void ui_scrobble_start(const char *data_dir, const char *db_path, int (*net_up)(void), int (*clock_sure)(void));
 /* What's new in this version: the release notes' summary, one point per line
  * (fathom/assets/whatsnew.txt). Shown at once if `show` (the first start of a
  * new version), and from then on in Settings > About > What's new. */
@@ -379,12 +395,18 @@ void ui_ask_time_zone(void);
  * that there's no music). */
 void ui_set_music_missing(int missing);
 void ui_set_whats_new(const char *version, const char *text, int show);          /* refreshes position and progress */
+int ui_covered(void);                    /* a panel over the screen (What's new, the scan's, an update's...) */
 void ui_set_theme(int index);
 /* Before the player exits: what the UI keeps on the card now and then (where
  * a podcast episode was left), kept now. */
 void ui_save_state(void);
 void ui_set_hooks(const ui_hooks_t *h);
 void ui_bt_changed(void);       /* Bluetooth state or devices changed: refresh its screen */
+/* Headphones answered that they hold no key for this player (they have
+ * forgotten it; name may be ""): ask whether to forget them here too and
+ * pair again, over whatever is shown, saying why. Chosen: bt_do(UI_BT_REPAIR, addr), and
+ * Bluetooth's page, where what follows shows. */
+void ui_bt_forgotten(const char *addr, const char *name);
 void ui_wifi_changed(void);     /* Wi-Fi state or networks changed: refresh its screens and the header */
 void ui_share_changed(void);    /* the network drive's state changed: refresh its screen */
 void ui_ssh_changed(void);      /* SSH's state changed: refresh its screen */
@@ -430,6 +452,8 @@ void ui_volume(int value, int max, int cdb, const char *text, int shown);
 #define UI_VOLUME_NO_DB (-2147483647 - 1)   /* cdb: the output has no dB scale (Bluetooth), or it isn't known */
 int ui_test_level_shown(void);   /* (the checks: the volume or brightness pop-up shows) */
 int ui_test_uninstall_screen(void);   /* (Uninstall's own screen is up, over everything) */
+int ui_test_clock_screen(void);   /* (the clock's screen: 0 shut, 1 the date and time, 2 asking for the zone) */
+int ui_test_clock_cur(void);      /* (...and the place chosen on it: a dt_t field, or the zone after them) */
 int ui_test_np_text(const char *text);   /* (and a text of Now Playing's layout says this) */
 int ui_test_np_part(int i, int *x, int *w);   /* (Now Playing's part i: -1 none, 0 hidden, 1 shown; where, how wide) */
 int ui_test_np_y(int i);                      /* (...and where it is down the screen) */
@@ -543,6 +567,7 @@ int ui_test_points_cut(void);
 const char *ui_test_raw_key(void);
 /* The message over the screen now (a toast, a setting's help); NULL: none (tests). */
 const char *ui_test_toast(void);
+int ui_test_scrobble_qr(void);   /* (Scrobbling's sign-in screen: -1 not up, else its QR code's side in px, 0 none yet) */
 /* The Lyrics screen (tests): -2 it isn't up; else how its song's lyrics stand
  * (net/lyricfind.h's LF_*), and with lyrics shown, the line in the middle
  * (timed ones) or the page's words. */
@@ -573,6 +598,13 @@ int ui_test_row_scrolls(void);
 /* Find cover's title (a match's, or "Nothing found"); *fits: all of it shown, not cut; *small:
  * in a smaller font than the theme's title (tests). */
 const char *ui_test_cf_title(int *fits, int *small);
+/* (the checks: Artist info: the lookup's state as drawn, how far it scrolls, whether its picture shows; its
+ * credits' text when it has an answer, else its status) */
+const char *ui_test_ai(int *state, int *max_scroll, int *picture);
+int ui_test_ai_scroll(void);            /* (...and how far it's scrolled) */
+const char *ui_test_ai_note(void);      /* (the line under "Looking...", or under what went wrong) */
+/* (...its answer's texts: 0 the name at its top, 1 the facts under it, 2 the genres and what's on the player) */
+const char *ui_test_ai_text(int which);
 /* Album covers read on a thread of their own while the wheel spins: started
  * after ui_init (the device; without it, the simulator reads them on the UI's
  * thread), and stopped before the library is closed */

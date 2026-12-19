@@ -107,15 +107,37 @@ int wheel_step(int n)
     return S.wheel_streak < 6 ? 1 : S.wheel_streak < 16 ? 3 : S.wheel_streak < 30 ? 8 : 20;
 }
 
-/* A list that goes round (display.wrap): the library's own lists as Home opens them */
+/* A list that goes round (display.wrap). Library (1, as shipped): the library's own lists as Home opens
+ * them. All (2; several people asked for every menu and list, and the owner drew the line, 2026-12-16):
+ * those wherever they are opened and the lists they open (an artist's albums, an album's or a playlist's
+ * songs, folders at any depth), Home, Settings and its pages, the menus, the Queue. Never: what comes
+ * from the network or changes under the wheel (Radio, Podcasts, search results, Wi-Fi's networks,
+ * Bluetooth's devices), the questions (the end is where "Not now" is found without looking), and what
+ * isn't a list of rows to choose from (a song's Info, typing). A row being moved and a value being
+ * changed take the wheel before this is asked (key_do). */
 int wraps(const level_t *l)
 {
-    if (!settings_get_int("display.wrap", UI_WRAP_DEFAULT) || S.depth != 2 || l != &S.stack[1] || S.stack[0].kind != L_HOME)
-        return 0;
+    int v = settings_get_int("display.wrap", UI_WRAP_DEFAULT);
+    if (v <= 0) return 0;
+    int all = v >= 2;
     switch (l->kind) {
+    /* the library's lists Home opens: there, or (All) anywhere */
     case L_ALBUMS: case L_ARTISTS: case L_ALBUM_ARTISTS: case L_SONGS: case L_PLAYLISTS: case L_GENRES:
     case L_COMPOSERS: case L_YEARS: case L_FOLDER: case L_FAVOURITES: case L_RECENT_ADDED:
-        return 1;
+        return all || (S.depth == 2 && l == &S.stack[1] && S.stack[0].kind == L_HOME);
+    /* what they open */
+    case L_ARTIST_ALBUMS: case L_CREDIT_ALBUMS: case L_CREDIT_TRACKS: case L_GENRE_ALBUMS: case L_COMPOSER_ALBUMS:
+    case L_COMPOSER_TRACKS: case L_YEAR_ALBUMS: case L_TRACKS: case L_PLAYLIST_TRACKS: case L_SMART_TRACKS:
+    case L_RECENT_PLAYED: case L_MOST_PLAYED: case L_HISTORY: case L_FAV_MENU:
+    /* Home; Settings and its pages (not Wi-Fi's and Bluetooth's: their lists are found as you look) */
+    case L_HOME:
+    case L_SETTINGS: case SETTING_PAGES: case L_THEMES: case L_THEME_EDIT: case L_THEME_COLOURS: case L_EQ: case L_EQ_EDIT:
+    case L_EQ_BAND: case L_HOME_EDIT: case L_SHARE: case L_SSH: case L_ABOUT: case L_SIGNAL: case L_UPDATE: case L_BATTERY:
+    case L_BAT_SPAN: case L_BAT_HISTORY: case L_PACKS: case L_UNREAD: case L_SCROBBLE:
+    /* the menus, and the lists they ask for; the Queue */
+    case L_CONTEXT: case L_NP_FAVS: case L_PICK_PLAYLIST:
+    case L_QUEUE:
+        return all;
     default:
         return 0;
     }

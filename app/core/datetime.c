@@ -65,3 +65,10 @@ void dt_adjust(dt_t *d, int field, int dir)
     int last = dt_days_in_month(d->year, d->mon);
     if (d->day > last) d->day = last;
 }
+
+int dt_hat_season(int64_t local)
+{
+    dt_t d;
+    dt_split(local, &d);
+    return d.mon == 12 || (d.mon == 1 && d.day <= 6);
+}

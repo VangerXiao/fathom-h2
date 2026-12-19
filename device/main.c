@@ -61,6 +61,8 @@ static void on_fatal(int sig)
     raise(sig);
 }
 
+#define SPLASH_HAT_MS 1500u            /* the start-up logo with its hat, on screen at the least */
+
 static void keep_logo_for_exit(const lv_image_dsc_t *logo)
 {
     if (!logo || logo->header.w != UI_W || logo->header.h != UI_H) return;
@@ -399,6 +401,7 @@ static void polls(lv_timer_t *t)
         scan_poll(NULL);
     }
     if (k % 40 == 0) auto_update_poll();   /* 10 s */
+    if (k % 4 == 2) bootloader_auto_poll();   /* 1 s */
     if (k % 4 == 0) {          /* 1 s */
         TIMED("the second's checks", every_second(NULL); now_publish(NULL); charge_poll(NULL); rg_poll(NULL));
     }
@@ -599,6 +602,8 @@ static void start_services(ui_hooks_t *hooks, const char *data, const char *musi
     uninstaller_init(CARD_DIR);
     hooks->uninstall_state = uninstaller_ui_state;
     hooks->uninstall_do = hook_uninstall_do;
+    hooks->bootloader_ready = hook_bootloader_ready;
+    hooks->bootloader_do = hook_bootloader_do;
     if (have_player) {
         hooks->radio_stations = hook_radio_stations;
         hooks->radio_ready = hook_radio_ready;
@@ -610,6 +615,12 @@ static void start_services(ui_hooks_t *hooks, const char *data, const char *musi
         char covers[600];                /* covers found online (Find cover): on the card, never beside the music */
         snprintf(covers, sizeof covers, "%s/covers", data);
         cf_start(covers);
+        char artists[600];               /* artists looked up online (an artist's menu > Artist info): there too */
+        snprintf(artists, sizeof artists, "%s/artists", data);
+        ai_start(artists);
+        /* ListenBrainz, Libre.fm: the plays the library keeps for them, sent over Wi-Fi, dated once the
+         * network has given the time (Settings > Library > Scrobbling) */
+        ui_scrobble_start(data, g_db_path, net_up, netclock_confirmed);
         char lyr[600];                   /* lyrics found online (a song's menu > Lyrics): there too */
         snprintf(lyr, sizeof lyr, "%s/lyrics", data);
         lf_start(lyr);
@@ -757,8 +768,10 @@ static int stop_player(player_t *player, engine_t *eng, library_t *lib)
     podsync_stop_ask();    /* (a download under way: dropped, its .part removed) */
     packs_cancel();        /* (a pack being fetched: dropped; what it left is cleared by the next fetch) */
     cf_stop_ask();
+    ai_stop_ask();         /* (an artist being looked up: dropped) */
     ricon_stop_ask();      /* (an icon being fetched: dropped) */
     lf_stop_ask();         /* (lyrics being looked up: dropped) */
+    scrob_stop_ask();      /* (plays being sent: dropped, sent again next time) */
     queue_save();          /* (its place again, should it have moved since: a few bytes) */
     if (player) player_free(player);
     if (eng) engine_free(eng);
@@ -774,14 +787,15 @@ static int stop_player(player_t *player, engine_t *eng, library_t *lib)
          * player; what it was writing (a .part, a .tmp) is removed when its
          * worker next starts. (Unsubscribes still waiting are done here.) */
         static int (*const stop_wait[])(int) = {podsync_stop_wait, cf_stop_wait, ricon_stop_wait, packs_stop_wait,
-                                                lf_stop_wait};
+                                                lf_stop_wait, ai_stop_wait, scrob_stop_wait};
         uint32_t t0 = clock_ms32();
         int back = 0;
         for (size_t i = 0; i < sizeof stop_wait / sizeof stop_wait[0]; i++) {
             int ms = 2000 - (int)(clock_ms32() - t0);
             back += stop_wait[i](ms > 0 ? ms : 0);
         }
-        if (back < 5) fprintf(stderr, "fathom-player: %d of the network's workers not back in 2 s: left\n", 5 - back);
+        int all = (int)(sizeof stop_wait / sizeof stop_wait[0]);
+        if (back < all) fprintf(stderr, "fathom-player: %d of the network's workers not back in 2 s: left\n", all - back);
         LAT("main: network workers stopped");
     }
     return g_usb_drive ? USB_DRIVE_EXIT : 0;
@@ -822,6 +836,25 @@ int main(int argc, char **argv)
     signal(SIGUSR1, on_usr1);
     signal(SIGUSR2, on_usr2);
 
+    /* (an exFAT card after a power cut during a save: a file there twice.
+     * Before the settings, the queue or anything else of the folder is read.) */
+    file_dedupe(data);
+    /* (and where an update's install, an EQ preset's or a playlist's save
+     * renames onto a name: the kernel and player h2boot and Linux start, the
+     * bootloader's files, the Wi-Fi modules. Before update_resume below, which
+     * renames onto them again.) */
+    {
+        static const char *const more[] = {"", "/fathom/bin", "/fathom/boot", "/fathom/wifi/modules"};
+        char d[700];
+        for (size_t i = 0; i < sizeof more / sizeof more[0]; i++) {
+            snprintf(d, sizeof d, CARD_DIR "%s", more[i]);
+            file_dedupe(d);
+        }
+        snprintf(d, sizeof d, "%s/eq", data);
+        file_dedupe(d);
+        snprintf(d, sizeof d, "%s/playlists", data);
+        file_dedupe(d);
+    }
     char settings_path[600];
     snprintf(settings_path, sizeof settings_path, "%s/settings.ini", data);
     settings_load(settings_path);
@@ -900,10 +933,18 @@ int main(int argc, char **argv)
     if (!input_open()) fprintf(stderr, "input: no devices\n");
 
     /* The boot logo while the library opens (a second or two on the card): the
-     * same picture the kernel showed, in the same place, so the screen holds
-     * still from power-on. Without the file, "Fathom" in the theme's colours. */
+     * bootloader's picture in the same place, so the screen holds still from
+     * power-on. From December 1 to January 6 by the clock (the last shutdown's
+     * time at this point: a fresh install's first start, with no time yet,
+     * gets the plain one), the card's logo-hat.png instead: a Christmas hat
+     * appears on the drop, held at least SPLASH_HAT_MS so it's seen (the
+     * owner, 2026-12-19: "hold by date"). Without the file, "Fathom" in the
+     * theme's colours. */
     lv_obj_t *splash;
+    uint32_t splash_at = 0;
     {
+        int64_t now = (int64_t)time(NULL);
+        ui_logo_hat(!netclock_unset_at(now) && dt_hat_season(tz_to_local(tz_find(settings_get("clock.tz", "UTC")), now)));
         lv_obj_t *scr = splash = lv_obj_create(NULL);
         lv_obj_set_style_bg_color(scr, lv_color_hex(themes[theme].bg), 0);
         lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
@@ -922,6 +963,7 @@ int main(int argc, char **argv)
         }
         lv_screen_load(scr);
         lv_refr_now(NULL);
+        splash_at = clock_ms32();
         LAT("main: splash");
     }
     boot_started();
@@ -972,6 +1014,10 @@ int main(int argc, char **argv)
     int resumed = player && have > 0 && player_restore(player, g_queue_path) == 0;
     if (player) g_queue_saved_seq = player_seq(player);
 
+    if (ui_logo_hat_shown()) {                  /* (the hat: seen, not a blink) */
+        uint32_t shown = clock_ms32() - splash_at;
+        if (shown < SPLASH_HAT_MS) usleep((SPLASH_HAT_MS - shown) * 1000u);
+    }
     lv_obj_t *main_scr = lv_obj_create(NULL);   /* the UI gets a fresh screen; the splash goes */
     lv_screen_load(main_scr);
     lv_obj_delete(splash);
@@ -1073,6 +1119,7 @@ int main(int argc, char **argv)
         ui_toast("No Music folder on the card", 5000);
     }
     ui_set_music_missing(access(music, F_OK) != 0);
+    bootloader_started();                /* (a new bootloader asked for at the start before this: what came of it) */
     boot_markers();                      /* (up: an update's kernel worked) */
     if (uninstaller_pending()) ui_toast("Uninstall Fathom is ready: Settings > About", 5000);
     startup_scan(lib, &st);

@@ -137,6 +137,15 @@ static void show_named(const char *what)
         S.stack[S.depth - 1].sel = SET_LIBRARY;
         push_ui(L_LIBRARY, "Library", 0);
         S.stack[S.depth - 1].sel = 1;
+    } else if (!strcmp(what, "scrobble")) {      /* Settings > Library > Scrobbling */
+        S.stack[0].sel = home_index(H_SETTINGS);
+        push_ui(L_SETTINGS, "Settings", 0);
+        S.stack[S.depth - 1].sel = SET_LIBRARY;
+        push_ui(L_LIBRARY, "Library", 0);
+        level_t *l = &S.stack[S.depth - 1];
+        for (int i = 0; i < list_count(l); i++)
+            if (setting_at(l, i) == ST_SCROBBLE) l->sel = i;
+        push_ui(L_SCROBBLE, "Scrobbling", 0);
     } else if (!strcmp(what, "libunread") || !strcmp(what, "unread") || !strcmp(what, "unreadwhere")) {
         /* Settings > Library on Files not read (its last row, there while there are any);
          * the list it opens; Play on a file there (where it is) */
@@ -171,6 +180,38 @@ static void show_named(const char *what)
                 struct timespec ts = {0, 10 * 1000 * 1000L};
                 nanosleep(&ts, NULL);
             }
+        }
+    } else if (!strncmp(what, "albuminfo", 9)) {
+        /* An album's menu > Album info, its answer here: its top ("albuminfo"), its end ("albuminfoend") */
+        S.stack[0].sel = home_index(H_ALBUMS);
+        push_ui(L_ALBUMS, "Albums", 0);
+        level_t *l = &S.stack[S.depth - 1];
+        l->sel = l->items.n > 2 ? 2 : 0;
+        if (l->items.n) album_info_open(l->items.ids[l->sel]);
+        for (int i = 0; i < 300 && S.stack[S.depth - 1].kind == L_ARTIST_INFO && ai_state() == 0; i++) {
+            struct timespec ts = {0, 10 * 1000 * 1000L};   /* (the simulator's saved answers) */
+            nanosleep(&ts, NULL);
+        }
+        if (S.stack[S.depth - 1].kind == L_ARTIST_INFO) {
+            render_ai();
+            if (!strcmp(what, "albuminfoend")) S.ai_scroll = S.ai_max;
+        }
+    } else if (!strncmp(what, "artistinfo", 10)) {
+        /* An album artist's menu > Artist info, its answer here: its top ("artistinfo"), a few turns
+         * of the wheel down ("artistinfomore"), its end ("artistinfoend") */
+        S.stack[0].sel = home_index(H_ALBUM_ARTISTS);
+        push_ui(L_ALBUM_ARTISTS, "Album artists", 0);
+        level_t *l = &S.stack[S.depth - 1];
+        l->sel = l->items.n > 2 ? 2 : 0;
+        if (l->items.n) artist_info_open(l->items.ids[l->sel], 0);
+        for (int i = 0; i < 300 && S.stack[S.depth - 1].kind == L_ARTIST_INFO && ai_state() == 0; i++) {
+            struct timespec ts = {0, 10 * 1000 * 1000L};   /* (the simulator's saved answers, and the picture) */
+            nanosleep(&ts, NULL);
+        }
+        if (S.stack[S.depth - 1].kind == L_ARTIST_INFO) {
+            render_ai();
+            if (!strcmp(what, "artistinfomore")) S.ai_scroll = S.ai_max < 130 ? S.ai_max : 130;
+            if (!strcmp(what, "artistinfoend")) S.ai_scroll = S.ai_max;
         }
     } else if (!strcmp(what, "albummenu") || !strcmp(what, "artistmenu") || !strcmp(what, "aartistmenu")) {
         /* Menu on an album (Play, Shuffle, ...), an artist in Artists, one in Album artists */

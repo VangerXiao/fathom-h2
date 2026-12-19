@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Additional terms under GPLv3 section 7: see LICENSE. */
 #include "fatwalk.h"
+#include "exfatwalk.h"
 #include "core/bytes.h"
 #include "core/utf8.h"
 
@@ -308,7 +309,13 @@ int fatwalk(const char *dev, const char *mount, const char *rel, fatwalk_cb cb, 
 #endif
     uint8_t bs[512];
     int rc = -1;
-    if (rd(&f, 0, bs, sizeof bs) || bs[510] != 0x55 || bs[511] != 0xaa || memcmp(bs + 82, "FAT32", 5)) goto out;
+    if (rd(&f, 0, bs, sizeof bs) || bs[510] != 0x55 || bs[511] != 0xaa) goto out;
+    if (memcmp(bs + 82, "FAT32", 5)) {
+        /* not FAT32. A card formatted exFAT: its own walk (exfatwalk.c), with the same callback */
+        if (memcmp(bs + 3, "EXFAT   ", 8)) goto out;
+        close(f.fd);
+        return exfatwalk(dev, mount, rel, cb, ctx);
+    }
     f.bps = le16(bs + 11);
     f.spc = bs[13];
     uint32_t reserved = le16(bs + 14), nfats = bs[16], fatsz = le32(bs + 36), total = le32(bs + 32);

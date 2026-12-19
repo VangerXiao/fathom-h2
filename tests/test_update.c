@@ -10,6 +10,8 @@
  * FATHOM_TEST_RELEASE_ZIP=dist/fathom-h2-0.7.0.zip also stages a real release.
  */
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +42,33 @@ void sync(void)
     g_sync_seen = 1;
     g_sync_marker = stat(at("card/fathom/update/INSTALLING"), &st) == 0;
     g_sync_prev = stat(at("card/uImage.prev"), &st) == 0;
+}
+
+/* rename(), in place of the system's: while watched, renames from one folder
+ * to another counted (on exFAT a power cut inside one leaves two names on a
+ * file's clusters: the install copies instead); and the kernel's own rename
+ * into place refused once, as a cut there */
+static int g_rename_watch, g_rename_cross, g_kernel_refused;
+
+static size_t dir_len(const char *p)
+{
+    const char *s = strrchr(p, '/');
+    return s ? (size_t)(s - p) : 0;
+}
+
+int rename(const char *a, const char *b)
+{
+    if (g_rename_watch && (dir_len(a) != dir_len(b) || strncmp(a, b, dir_len(a)))) {
+        fprintf(stderr, "update test: a rename from one folder to another: %s -> %s\n", a, b);
+        g_rename_cross++;
+    }
+    size_t n = strlen(b);
+    if (g_kernel_refused && n >= 11 && !strcmp(b + n - 11, "card/uImage")) {
+        g_kernel_refused = 0;
+        errno = EIO;
+        return -1;
+    }
+    return renameat(AT_FDCWD, a, AT_FDCWD, b);
 }
 
 static void put(const char *path, const char *text)
@@ -520,8 +549,10 @@ static void test_stage_and_install(void)
     CHECK(!t_exists(at("card/fathom/update/sd/INSTALL.md")));
     CHECK(is(at("card/uImage"), "old kernel"));                  /* nothing on the card yet */
     g_sync_watch = 1;
+    g_rename_watch = 1, g_rename_cross = 0;
     CHECK(update_install(at("card"), stage) == UPDATE_OK);
-    g_sync_watch = 0;
+    g_sync_watch = g_rename_watch = 0;
+    CHECK(g_rename_cross == 0);                                    /* copied in, never renamed across folders */
     /* the copy of the old kernel on the card (synced) before the marker that says it's kept */
     CHECK(g_sync_seen && g_sync_prev && !g_sync_marker);
     check_installed("new kernel");
@@ -546,11 +577,47 @@ static void test_stage_and_install(void)
     put(at("card/uImage.failed"), "a kernel that didn't start");
     mkdir(at("card/fathom/wifi/modules.failed"), 0755);
     put(at("card/fathom/wifi/modules.failed/brcmfmac.ko"), "its module");
+    /* ...and a going-back still marked as begun (an exFAT card: cardboot.sh's
+     * fathom/boot-back, which sends h2boot to uImage.prev): left there, the
+     * new kernel would never get its first start */
+    put(at("card/fathom/boot-back"), "going back to the system from before the update\n");
+    /* ...and h2boot's own count of starts left at 2 (an exFAT card again:
+     * fathom/boot-count): this update's first start would be the old kernel's */
+    char two[513], zero[513];
+    snprintf(two, sizeof two, "fathom-boot-count 1 tries 2\n%483s\n", "");
+    snprintf(zero, sizeof zero, "fathom-boot-count 1 tries 0\n%483s\n", "");
+    put(at("card/fathom/boot-count"), two);
+    unlink(at("card/fathom/boot-new"));
     make_release(at("r.zip"), "fixed kernel", Z_GOOD);
     mkdir(stage, 0755);
     CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
     CHECK(update_install(at("card"), stage) == UPDATE_OK);
     CHECK(!t_exists(at("card/uImage.failed")) && !t_exists(at("card/fathom/wifi/modules.failed")));
+    CHECK(!t_exists(at("card/fathom/boot-back")) && t_exists(at("card/fathom/boot-new")));
+    CHECK(is(at("card/uImage"), "fixed kernel") && is(at("card/uImage.prev"), "newer kernel"));
+    CHECK(is(at("card/fathom/boot-count"), zero));
+
+    /* one that hasn't its 512 bytes, or has them wrong past the first line
+     * (all cardboot.sh reads of it): h2boot takes neither, so made right,
+     * and none is made on a card without */
+    static const char *const wrong[] = {"junk\n", "fathom-boot-count 1 tries 0\n", NULL, NULL};
+    char tail[513], longer[600];
+    snprintf(tail, sizeof tail, "fathom-boot-count 1 tries 0\n%482s.\n", "");
+    snprintf(longer, sizeof longer, "%sx", zero);
+    for (int i = 0; i < 4; i++) {
+        put(at("card/fathom/boot-count"), i == 2 ? tail : i == 3 ? longer : wrong[i]);
+        make_release(at("r.zip"), "another kernel", Z_GOOD);
+        mkdir(stage, 0755);
+        CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
+        CHECK(update_install(at("card"), stage) == UPDATE_OK);
+        CHECKF(is(at("card/fathom/boot-count"), zero) && is(at("card/uImage"), "another kernel"), "boot-count %d not made right", i);
+    }
+    unlink(at("card/fathom/boot-count"));
+    make_release(at("r.zip"), "one more kernel", Z_GOOD);
+    mkdir(stage, 0755);
+    CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
+    CHECK(update_install(at("card"), stage) == UPDATE_OK);
+    CHECK(!t_exists(at("card/fathom/boot-count")) && is(at("card/uImage"), "one more kernel"));
 }
 
 static void test_damaged(void)
@@ -650,6 +717,32 @@ static void test_resume(void)
     CHECK(update_resume(at("card"), stage) == 1);
     check_installed("new kernel");
     CHECK(is(at("card/uImage.prev"), "old kernel"));               /* not the new one */
+
+    /* 3b. begun by a player from before (no "kept"), cut as the kernel goes in: the copy of the old one is
+     * said to be kept before then, so the next start doesn't keep the new one in its place */
+    make_card();
+    mkdir(stage, 0755);
+    CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
+    put(at("card/fathom/update/INSTALLING"), "installing\n");
+    g_kernel_refused = 1;
+    CHECK(update_resume(at("card"), stage) == -1);
+    CHECK(is(at("card/fathom/update/INSTALLING"), "installing\nkept\n") && is(at("card/uImage.prev"), "old kernel"));
+    put(at("card/uImage"), "new kernel");                          /* (as if the rename had gone through before the cut) */
+    CHECK(update_resume(at("card"), stage) == 1);
+    check_installed("new kernel");
+    CHECK(is(at("card/uImage.prev"), "old kernel"));
+
+    /* 3c. the kernel copied in, its staged file not yet removed: the same again, the old one still kept */
+    make_card();
+    mkdir(stage, 0755);
+    CHECK(update_stage(at("r.zip"), stage, NULL, NULL, NULL) == UPDATE_OK);
+    put(at("card/fathom/update/INSTALLING"), "installing\nkept\nplayer\n");
+    put(at("card/uImage.prev"), "old kernel");
+    put(at("card/fathom/bin/fathom-player.prev"), "old player");
+    put(at("card/uImage"), "new kernel");
+    CHECK(update_resume(at("card"), stage) == 1);
+    check_installed("new kernel");
+    CHECK(is(at("card/uImage.prev"), "old kernel"));
 
     /* 4. the stage's sd/ removed, INSTALLING not yet */
     make_card();

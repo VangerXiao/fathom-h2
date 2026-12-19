@@ -44,6 +44,7 @@ typedef struct {
     int relevance;            /* the source's own: MusicBrainz's score (0-100), Apple's order */
     int score;                /* how well it fits (cf_rate): higher is better */
     int sure;                 /* the same artist and title, and a year that fits */
+    int fits;                 /* this album by its name: its artist (or "A and B" for "A") and its very title, whatever the year */
 } cf_match_t;
 
 /* ---------- the parts that don't need the network (tests) ---------- */
@@ -52,6 +53,9 @@ typedef struct {
  * a leading "the" dropped, spaces single. A title (title = 1) also loses an
  * edition's note: "(Remastered 2011)", "[Deluxe Edition]", " - EP"... */
 void cf_norm(const char *in, int title, char *out, size_t cap);
+/* An album's title without its edition's notes ("(Remastered)", " - Deluxe
+ * Edition"), otherwise as it's written */
+void cf_title_plain(const char *in, char *out, size_t cap);
 void cf_mb_url(const cf_album_t *a, char *out, size_t cap);
 void cf_apple_url(const cf_album_t *a, char *out, size_t cap);
 /* An answer's albums (at most max), each rated for a (cf_rate), best first.
@@ -71,6 +75,12 @@ int  cf_pick(const cf_album_t *a, const cf_match_t *m, int n);
 void cf_set_fetch(http_get_fn fn);
 void cf_set_download(http_download_fn fn);
 void cf_set_mb_gap_ms(int ms);   /* (the tests: no wait between MusicBrainz's answers) */
+void cf_set_apple_gap_ms(int ms);   /* (between two of the batch's questions to Apple: 0 in tests) */
+/* MusicBrainz's turn, shared by all that ask it (an artist's info too): at
+ * most one request every 1.1 s. _begin waits for the turn (-1: abort or stop
+ * was set meanwhile; either may be NULL), _end is called with the answer. */
+int  cf_mb_begin(const volatile int *abort, const volatile int *stop);
+void cf_mb_end(void);
 void cf_set_retry_ms(int ms);    /* (the tests: between tries; otherwise 2 s, 3 s, 5 s) */
 
 /* Start the worker; found covers go in dir (fathom/covers). 0, -1. */
@@ -85,12 +95,14 @@ int  cf_stop_wait(int ms);
 /* One album: a new find (the last one's dropped). 0, -1 (not started). */
 int  cf_find(const cf_album_t *a);
 /* The find: 1 done (*n matches, maybe none), 0 looking, -1 none asked, -2 it
- * failed (no network, no answer from either). */
+ * failed (no network, no answer from either). *n gets smaller as matches
+ * turn out to have no picture (below): the ones after them move up. */
 int  cf_find_state(int *n);
 /* Match k: 1 and its picture as a large cover (LIB_ART_LARGE square, RGB565)
- * if it's here; 0 while it's fetched (asked now if it wasn't); -1 it has none
- * (or it couldn't be read); -2 it couldn't be fetched (three tries: no
- * network, a name that didn't resolve). m: the match (may be NULL). */
+ * if it's here; 0 while it's fetched (asked now if it wasn't); -2 it couldn't
+ * be fetched (three tries: no network, a name that didn't resolve); -1 there's
+ * no match k. A match that turns out to have no picture (or none that can be
+ * read) leaves the list: k is then the one after it. m: the match (may be NULL). */
 int  cf_find_show(int k, cf_match_t *m, uint16_t *large);
 /* Match k's picture asked again (one that couldn't be fetched). 0, -1. */
 int  cf_find_retry(int k);

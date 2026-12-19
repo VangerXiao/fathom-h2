@@ -409,6 +409,12 @@ int64_t library_track_album(library_t *lib, int64_t track_id);
 /* An image file's contents (JPEG, PNG) as a square cover, centre-cropped, as
  * RGB565 (size*size*2 bytes): a radio station's. 0 if decoded. */
 int library_art_decode(const unsigned char *enc, size_t len, int size, uint16_t *pixels);
+/* The same as a banner, w x h (RGB565), for a picture that isn't a cover (an
+ * artist's): cut to that shape (a tall one from near its top, a wide one from
+ * its middle), and from row fade_from down fading into bg (0xRRGGBB), which
+ * its last row is (dithered as a cover is, less and less down the fade). 0, -1. */
+int library_art_decode_banner(const unsigned char *enc, size_t len, int w, int h, int fade_from, uint32_t bg,
+                              uint16_t *pixels);
 /* A radio station's logo (JPEG, PNG) at both sizes, whole inside each square
  * with white around it and under its transparent parts, not cropped: small
  * (LIB_ART_SMALL) always, large (LIB_ART_LARGE) too unless it's NULL. A
@@ -462,7 +468,44 @@ void library_played(library_t *lib, int64_t track_id, int skipped_early, int64_t
  * on at once, and reads the play once it is in. library_plays_wait: until
  * every play given so far is written (library_close does it for its file). */
 void library_played_later(library_t *lib, int64_t track_id, int skipped_early, int64_t now);
+/* The same with what was heard of it (ms; -1: not known), for scrobbling: a
+ * play that counts (library_scrobble_counts) is kept for the services that
+ * want plays (library_scrobble_want) too. */
+void library_played_heard(library_t *lib, int64_t track_id, int skipped_early, int64_t now, int64_t heard_ms);
 void library_plays_wait(void);
+
+/* ---- Scrobbling: plays kept for ListenBrainz and Libre.fm (net/scrobble.h) ----
+ * services: a bit for each service signed in (0: none, nothing kept); from
+ * then on a play that counts is kept for each of them, until it's taken.
+ * clock_sure: 1 when the wall clock is known right (the network gave it
+ * since the start), at each play; NULL: never. */
+void library_scrobble_want(unsigned services, int (*clock_sure)(void));
+/* Whether a play counts as a scrobble (Last.fm's rule): a song of 30 s or
+ * more, heard for half of it or for 4 minutes. */
+int library_scrobble_counts(int64_t duration_ms, int64_t heard_ms);
+/* This start's id (the kernel's boot id) and the monotonic clock (s), which
+ * plays kept are dated by until the time is known. */
+const char *library_scrobble_boot(void);
+int64_t library_scrobble_mono(void);
+typedef struct {
+    int64_t id, at;            /* at: when it started (UTC s) */
+    char artist[256], title[256], album[256], album_artist[256];
+    int track, duration_s;
+} lib_scrobble_t;
+/* The time is known now (UTC s, with the monotonic clock's reading): this
+ * start's plays dated while it wasn't are dated again. How many, or -1. */
+int library_scrobble_fix(library_t *lib, int64_t now, int64_t mono);
+/* Up to max of the oldest plays the service hasn't taken yet: n, or -1. */
+int library_scrobble_take(library_t *lib, unsigned service, lib_scrobble_t *out, int max);
+/* The service has taken these (or turned them away for good). 0, -1. */
+int library_scrobble_done(library_t *lib, unsigned service, const int64_t *ids, int n);
+/* A connection of its own to the library's file, for the scrobbles' worker
+ * (the plays and their queue only: library_scrobble_*; library_close). */
+library_t *library_open_side(const char *db_path);
+/* Every play kept for the service let go (signed out). 0, -1. */
+int library_scrobble_forget(library_t *lib, unsigned service);
+/* How many plays wait for the service, or -1. */
+int library_scrobble_count(library_t *lib, unsigned service);
 
 /* Your own playlists: M3U8 files in a folder of their own (fathom/playlists on
  * the card, never the music folder), scanned with the music and editable on the

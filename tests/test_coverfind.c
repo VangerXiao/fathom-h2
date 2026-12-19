@@ -95,7 +95,18 @@ static void test_parse(void)
     int sure = 0;
     for (int i = 0; i < n; i++) sure += m[i].sure;
     CHECKF(sure == 1, "the tributes aren't sure (%d sure)", sure);
+    CHECKF(m[0].fits, "Apple has the album");
     CHECKF(cf_pick(&okc, m, n) == 0, "picked");
+    cf_album_t other_album = album(9, "Radiohead", "The Bends", 1995);
+    int fits = 0;
+    n = j ? cf_parse_apple(j, len, &other_album, m, 16) : 0;
+    for (int i = 0; i < n; i++) fits += m[i].fits;
+    CHECKF(n == 5 && !fits, "the band's other album isn't this one (%d of %d fit)", fits, n);
+    other_album = album(9, "Radiohead", "Computer", 1997);   /* (a title that only holds it, as "Homogenic (Live)" holds Homogenic) */
+    fits = 0;
+    n = j ? cf_parse_apple(j, len, &other_album, m, 16) : 0;
+    for (int i = 0; i < n; i++) fits += m[i].fits;
+    CHECKF(n == 5 && !fits, "nor is one whose title only holds it (%d of %d fit)", fits, n);
     free(j);
 
     j = t_slurp("tests/data/covers/mb_weezer.json", &len);
@@ -144,7 +155,9 @@ static long fake_fetch(const char *url, char *buf, size_t cap, const volatile in
              : strstr(url, "Weezer") ? "tests/data/covers/mb_weezer.json" : NULL;
         if (!file) { snprintf(buf, cap, "{\"release-groups\":[]}"); return (long)strlen(buf); }
     } else {
-        file = strstr(url, "OK+Computer") ? "tests/data/covers/apple_okcomputer.json" : NULL;
+        /* (asked for The Bends, this Apple answers with the band's other album: as the real one does
+         * for an album it doesn't sell) */
+        file = strstr(url, "OK+Computer") || strstr(url, "The+Bends") ? "tests/data/covers/apple_okcomputer.json" : NULL;
         if (!file) { snprintf(buf, cap, "{\"resultCount\":0,\"results\":[]}"); return (long)strlen(buf); }
     }
     FILE *f = fopen(file, "rb");
@@ -222,6 +235,7 @@ static void test_worker(void)
     cf_set_fetch(fake_fetch);
     cf_set_download(fake_download);
     cf_set_mb_gap_ms(0);
+    cf_set_apple_gap_ms(0);
     cf_set_retry_ms(10);
     CHECKF(cf_start(dir) == 0, "start");
 
@@ -231,6 +245,7 @@ static void test_worker(void)
     int n = 0, st = 0;
     for (int i = 0; i < 500 && (st = cf_find_state(&n)) == 0; i++) usleep(10000);
     CHECKF(st == 1 && n >= 2, "found (%d, %d matches)", st, n);
+    int okc_n = n;                                     /* (OK Computer's matches, each with a picture) */
     static uint16_t large[LIB_ART_LARGE * LIB_ART_LARGE], small[LIB_ART_SMALL * LIB_ART_SMALL];
     cf_match_t m;
     int r = 0;
@@ -287,8 +302,11 @@ static void test_worker(void)
         big_url[0] = '\0';
         cf_find(&okc);
         for (int i = 0; i < 500 && (st = cf_find_state(&n)) == 0; i++) usleep(10000);
-        for (int i = 0; i < 500 && (r = cf_find_show(0, &m, large)) == 0; i++) usleep(10000);
-        CHECKF(r == -1, "too big (%d): no picture (%d)", big, r);
+        int n0 = okc_n;                                /* (not n: the first one's picture may have been looked at by now) */
+        /* (it's no cover: its match goes, and the first is the one after it, whose picture this fake doesn't give) */
+        for (int i = 0; i < 500 && ((r = cf_find_show(0, &m, large)) == 0 || !strcmp(m.image, big_url)); i++) usleep(10000);
+        cf_find_state(&n);
+        CHECKF(n == n0 - 1 && strcmp(m.image, big_url) && r == -2, "too big (%d): its match is gone (%d of %d left, the first: %d)", big, n, n0, r);
         CHECKF(big_written <= (big == BIG_SAID ? 65536u : 4u * 1024 * 1024 + 65536u), "too big (%d): stopped as it came (%llu bytes written)",
               big, (unsigned long long)big_written);
         CHECKF(big_tries == 1, "too big (%d): one try (%d)", big, big_tries);
@@ -296,6 +314,32 @@ static void test_worker(void)
         CHECKF(!t_exists(p), "too big (%d): nothing left of it", big);
         cf_find_close();
     }
+    /* A match with no picture (the Cover Art Archive has none for one of Weezer's albums: 404) isn't one to
+     * choose from: it leaves the list as that's found out, the ones after it move up, and every one
+     * left has its picture; the one kept is the one shown (its file went with it up the list) */
+    big = BIG_NONE;
+    cf_album_t wz = album(9, "Weezer", "Weezer", 0);
+    cf_find(&wz);
+    for (int i = 0; i < 500 && (st = cf_find_state(&n)) == 0; i++) usleep(10000);
+    int found = n, had_none = 0, shown = 0, last_year = 0;
+    for (int k = 0; cf_find_state(&n) == 1 && k < n; k++) {
+        r = 0;
+        for (int i = 0; i < 500 && (r = cf_find_show(k, &m, large)) == 0; i++) usleep(10000);
+        if (r == -1) break;                            /* (the last one went: no match k any more) */
+        had_none |= strstr(m.image, "/release-group/1a5ae023") != NULL;
+        CHECKF(r == 1, "Weezer, match %d (%d): its picture (%d)", k, m.year, r);
+        shown++;
+        last_year = m.year;
+    }
+    cf_find_state(&n);
+    CHECKF(found >= 7 && n == found - 1 && shown == n && !had_none, "one without a picture: gone from the list (%d found, %d left, %d shown, the one without %s)",
+           found, n, shown, had_none ? "shown" : "not shown");
+    CHECKF(cf_find_show(n, &m, large) == -1, "no match past the last");
+    CHECKF(n > 0 && cf_find_show(n - 1, &m, large) == 1 && m.year == last_year && cf_find_keep(n - 1, large, small) == 0, "the last one kept");
+    library_found_cover_path(wz.key, "jpg", p, sizeof p);
+    CHECKF(t_exists(p), "Weezer's cover saved");
+    remove(p);
+    cf_find_close();
     /* a picture's connection that stalls: given up at once when the find is left */
     big = BIG_STALL;
     stalled = stall_ended = 0;
@@ -330,10 +374,55 @@ static void test_worker(void)
     CHECKF(!b.running && b.total == 3 && b.done == 3, "done (%d of %d)", b.done, b.total);
     CHECKF(b.found == 1 && b.unsure == 1 && b.none == 1 && !b.failed, "found %d, unsure %d, none %d", b.found, b.unsure, b.none);
     CHECKF(taken == 1 && id == 1, "OK Computer's to store (%d, %lld)", taken, (long long)id);
-    /* Apple asked only for the two MusicBrainz had no sure picture for */
-    CHECKF(mb_asked == 3 && apple_asked == 2, "asked MusicBrainz %d times, Apple %d", mb_asked, apple_asked);
+    /* Apple asked for each; MusicBrainz only for the two Apple had no sure picture for */
+    CHECKF(apple_asked == 3 && mb_asked == 2, "asked Apple %d times, MusicBrainz %d", apple_asked, mb_asked);
     library_found_cover_path(list[1].key, "jpg", p, sizeof p);
     CHECKF(!t_exists(p), "Weezer's: not taken");
+
+    /* The batch waits its turn with Apple (about 20 questions a minute: here 150 ms between two);
+     * a find from a menu doesn't, and asks MusicBrainz only when Apple has nothing like the album */
+    cf_album_t three[3] = {album(11, "Nobody", "One", 2000), album(12, "Nobody", "Two", 2000), album(13, "Nobody", "Three", 2000)};
+    cf_set_apple_gap_ms(150);
+    mb_asked = apple_asked = 0;
+    long long w0 = (long long)clock_ms();
+    CHECKF(cf_batch(three, 3) == 0, "batch of three");
+    for (int i = 0; i < 1000; i++) {
+        cf_batch_status(&b);
+        if (!b.running) break;
+        usleep(10000);
+    }
+    long long batch_ms = (long long)clock_ms() - w0;
+    CHECKF(apple_asked == 3 && mb_asked == 3 && batch_ms >= 300 && batch_ms < 5000, "the batch paced: Apple %d, MusicBrainz %d, %lld ms", apple_asked, mb_asked, batch_ms);
+    for (int j = 0; j < 3; j++) {
+        library_found_cover_path(three[j].key, "none", p, sizeof p);
+        remove(p);
+    }
+    cf_set_apple_gap_ms(3000);                         /* (a turn a find would be seen waiting for) */
+    cf_find(&list[0]);                                 /* (OK Computer: Apple has it; and Apple was just asked) */
+    for (int i = 0; i < 500 && (st = cf_find_state(&n)) == 0; i++) usleep(10000);
+    cf_find_close();
+    mb_asked = apple_asked = 0;
+    w0 = (long long)clock_ms();
+    cf_find(&list[0]);
+    for (int i = 0; i < 500 && (st = cf_find_state(&n)) == 0; i++) usleep(10000);
+    CHECKF(st == 1 && n >= 1 && apple_asked == 1 && mb_asked == 0 && (long long)clock_ms() - w0 < 2000, "a find: Apple alone, at once (%d, Apple %d, MusicBrainz %d, %lld ms)",
+           st, apple_asked, mb_asked, (long long)clock_ms() - w0);
+    for (int i = 0; i < 500 && (r = cf_find_show(0, &m, large)) == 0; i++) usleep(10000);
+    CHECKF(r == 1 && m.source == CF_APPLE, "its first match is Apple's (%d)", r);
+    cf_find_close();
+    mb_asked = apple_asked = 0;
+    cf_find(&list[1]);                                 /* (Weezer: this Apple has nothing: MusicBrainz asked) */
+    for (int i = 0; i < 500 && (st = cf_find_state(&n)) == 0; i++) usleep(10000);
+    CHECKF(st == 1 && n >= 6 && apple_asked == 1 && mb_asked == 1, "a find Apple has nothing for: MusicBrainz asked (%d matches, Apple %d, MusicBrainz %d)", n, apple_asked, mb_asked);
+    cf_find_close();
+    mb_asked = apple_asked = 0;
+    cf_album_t bends = album(9, "Radiohead", "The Bends", 1995);
+    cf_find(&bends);                                   /* (Apple answers, with another of the band's: not the album) */
+    for (int i = 0; i < 500 && (st = cf_find_state(&n)) == 0; i++) usleep(10000);
+    CHECKF(st == 1 && n >= 1 && apple_asked == 1 && mb_asked == 1, "a find Apple answers with the band's other albums: MusicBrainz asked too (%d matches, Apple %d, MusicBrainz %d)",
+           n, apple_asked, mb_asked);
+    cf_find_close();
+    cf_set_apple_gap_ms(0);
 
     /* an album given a cover by Menu > Find cover while the batch is on its
      * way to it: the batch leaves it (before: its own renamed over the kept one) */

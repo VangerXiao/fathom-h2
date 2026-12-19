@@ -1,0 +1,108 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] x1000: h2boot: the firmware copy on exFAT, and the kernel
+ where the card won't take it back
+
+The menu's "Copy BT/Wi-Fi firmware" on an exFAT card said "Needs a FAT32
+card": h2boot only reads exFAT. It now starts Linux with the firmware
+handed over for Linux to write (boot_linux_firmware(), FATHOM_EXFAT_FW in
+exfatboot.c), so one failed copy at a start is no longer the last word.
+
+A newer h2boot started from a FAT32 card puts the kernel back in place once
+it has installed itself. A card that won't take those renames (gone
+read-only) left only the menu and a computer; /uImage.prev is now started
+where it is (FATHOM_CHAIN_PREV), and Linux puts it back once it has the
+card. Both from the review of 2026-12-18, at the owner's word.
+---
+--- a/bootloader/x1000/boot.c
++++ b/bootloader/x1000/boot.c
+@@ -36,6 +36,7 @@
+ #include "bootinstall-h2boot.h"
+ #endif
+ #include <ctype.h>
++#include <string.h>
+ #include <sys/types.h>
+ #if defined(EROS_QN)
+ # include "lcd-x1000.c"
+@@ -155,6 +156,14 @@
+     x1000_boot_linux(b.image, b.length, (void*)(uintptr_t)b.load,
+                      (void*)(uintptr_t)b.entry, b.args);
+ }
++
++/* Fathom: the menu's "Copy BT/Wi-Fi firmware" on an exFAT card, which h2boot
++ * only reads: Linux started with the firmware handed over, for it to write
++ * (fwcopy-h2boot.c). Returns only if it can't be started (said why). */
++void boot_linux_firmware(void)
++{
++    boot_linux_exfat(FATHOM_EXFAT_FW);
++}
+ #endif
+ 
+ /*
+@@ -194,15 +203,18 @@
+     int chain = has_card ? fathom_chain_fat(&bl_word) : 0;
+     if(chain < 0)
+         return;
+-    if(bl_word)
++    /* (a card that wouldn't take the kernel back in place: it is started
++     * where it is, and Linux puts it back) */
++    const char* image = chain == FATHOM_CHAIN_PREV ? "/uImage.prev" : "/uImage";
++    if(bl_word || chain == FATHOM_CHAIN_PREV)
+         show_boot_logo();   /* (back over what was said on the way) */
+     /* Fathom: an update's kernel gets two starts to reach the player, then
+      * the one before it goes back in place (bootpick.c) */
+-    int fell_back = has_card && fathom_boot_pick();
++    int fell_back = has_card && chain != FATHOM_CHAIN_PREV && fathom_boot_pick();
+     /* Fathom: another h2boot than this one, and asked for: started as a
+      * kernel is, and counted as one above, so that two starts of it that
+      * come to nothing end with the kernel back in place */
+-    if(chain > 0 && !fell_back) {
++    if(chain == 1 && !fell_back) {
+         struct uimage_header ch;
+         size_t ch_length;
+         int ch_handle = load_uimage_file("/uImage", &ch, &ch_length);
+@@ -213,17 +225,22 @@
+                              (void*)uimage_get_load(&ch),
+                              (void*)uimage_get_ep(&ch), "");
+         }
+-        if(fathom_chain_fat_failed(&bl_word) < 0)
++        int back = fathom_chain_fat_failed(&bl_word);
++        if(back < 0)
+             return;
++        if(back == FATHOM_CHAIN_PREV)
++            image = "/uImage.prev";
+         show_boot_logo();
+     }
++#else
++    const char* image = "/uImage";
+ #endif
+     struct uimage_header uh;
+     size_t img_length;
+-    int handle = load_uimage_file("/uImage", &uh, &img_length);
++    int handle = load_uimage_file(image, &uh, &img_length);
+ #if defined(EROS_QN)
+     /* one that won't load at all: the one before it, at once */
+-    if(handle < 0 && !fell_back && fathom_boot_fall_back() == 0)
++    if(handle < 0 && !fell_back && !strcmp(image, "/uImage") && fathom_boot_fall_back() == 0)
+         handle = load_uimage_file("/uImage", &uh, &img_length);
+ #endif
+     if(handle < 0)
+--- a/bootloader/x1000/x1000bootloader.h
++++ b/bootloader/x1000/x1000bootloader.h
+@@ -7,7 +7,7 @@
+  *                     \/            \/     \/    \/            \/
+  *
+  * Copyright (C) 2021-2022 Aidan MacDonald
+- * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-12-16): see bootloader/patches/
++ * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-12-18): see bootloader/patches/
+  * at https://github.com/raparc0r/fathom-h2
+  *
+  * This program is free software; you can redistribute it and/or
+@@ -205,6 +205,8 @@
+ void fathom_note_stock_version(void);
+ /* h2boot (Fathom): the kernel an update replaced, from the menu (boot.c) */
+ void boot_linux_prev(void);
++/* h2boot (Fathom): the menu's firmware copy on an exFAT card (boot.c) */
++void boot_linux_firmware(void);
+ #endif
+ 
+ #endif /* __X1000BOOTLOADER_H__ */

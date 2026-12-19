@@ -77,7 +77,6 @@ add_executable(fathom-player
   ${FATHOM_SRC_DECODE} ${FATHOM_SRC_FFMPEG}
   ${FATHOM_SRC_NET}
   ${ROOT}/app/sys/hibyupt.c
-  ${ROOT}/app/sys/md5.c
   ${ROOT}/app/sys/uninstall.c
   ${FATHOM_SRC_ENGINE}
   ${ROOT}/app/audio/out_alsa.c
@@ -98,6 +97,9 @@ set_source_files_properties(${FATHOM_UI_NO_SSP} PROPERTIES COMPILE_OPTIONS -fno-
 # The version shown in Settings > About: git describe of the tree being built.
 execute_process(COMMAND git -C ${ROOT} describe --always --dirty
                 OUTPUT_VARIABLE FATHOM_GIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT FATHOM_GIT AND DEFINED ENV{FATHOM_GIT_DESCRIBE})
+  set(FATHOM_GIT "$ENV{FATHOM_GIT_DESCRIBE}")     # (a worktree in the build container: docker/run.sh asked git outside)
+endif()
 if(NOT FATHOM_GIT)
   set(FATHOM_GIT "unknown")
 endif()
@@ -125,7 +127,7 @@ set_property(SOURCE main.c early.c output.c usbmode.c clockset.c updates.c radio
   ${ROOT}/app/library/tags.c ${ROOT}/app/library/cue.c ${ROOT}/app/library/playlist.c
   ${ROOT}/app/shuffle/shuffle.c
   ${ROOT}/app/net/http.c ${ROOT}/app/net/json.c ${ROOT}/app/net/radiodir.c ${ROOT}/app/net/radioicon.c
-  ${ROOT}/app/net/podcast.c ${ROOT}/app/net/podstore.c ${ROOT}/app/net/podsync.c ${ROOT}/app/net/coverfind.c ${ROOT}/app/net/netclock.c
+  ${ROOT}/app/net/podcast.c ${ROOT}/app/net/podstore.c ${ROOT}/app/net/podsync.c ${ROOT}/app/net/coverfind.c ${ROOT}/app/net/artistinfo.c ${ROOT}/app/net/netclock.c
   ${ROOT}/app/net/unzip.c ${ROOT}/app/net/update.c ${ROOT}/app/net/packfetch.c ${ROOT}/app/net/lyricfind.c
   ${ROOT}/app/library/lyrics.c
   ${ROOT}/app/player/player.c ${ROOT}/app/player/player_save.c ${ROOT}/app/player/player_streams.c
@@ -136,7 +138,7 @@ set_property(SOURCE main.c early.c output.c usbmode.c clockset.c updates.c radio
   ${ROOT}/app/ui/layout_parse.c ${ROOT}/app/ui/layout_check.c
   ${ROOT}/app/ui/ui_covers.c ${ROOT}/app/ui/ui_rows.c ${ROOT}/app/ui/ui_home.c
   ${ROOT}/app/ui/ui_slide.c
-  ${ROOT}/app/ui/ui_flow.c ${ROOT}/app/ui/ui_coverfind.c ${ROOT}/app/ui/ui_eq.c
+  ${ROOT}/app/ui/ui_flow.c ${ROOT}/app/ui/ui_coverfind.c ${ROOT}/app/ui/ui_artistinfo.c ${ROOT}/app/ui/ui_eq.c
   ${ROOT}/app/ui/ui_np.c
   ${ROOT}/app/ui/ui_theme_edit.c ${ROOT}/app/ui/ui_radio.c ${ROOT}/app/ui/ui_podcasts.c
   ${ROOT}/app/ui/ui_header.c
@@ -293,7 +295,8 @@ target_link_libraries(fathom-httptime PRIVATE ${DEPS_STATIC_LDFLAGS} pthread m)
 
 # fatwalk check (tools/fatcheck): lists a folder by reading the FAT directly and
 # through the kernel, and compares. Not installed; copied by hand.
-add_executable(fathom-fatcheck ${ROOT}/tools/fatcheck/fatcheck.c ${ROOT}/app/library/fatwalk.c)
+add_executable(fathom-fatcheck ${ROOT}/tools/fatcheck/fatcheck.c ${ROOT}/app/library/fatwalk.c
+  ${ROOT}/app/library/exfatwalk.c)
 target_include_directories(fathom-fatcheck PRIVATE ${ROOT}/app)
 target_compile_options(fathom-fatcheck PRIVATE -Wall -Wextra)
 target_link_options(fathom-fatcheck PRIVATE -static)

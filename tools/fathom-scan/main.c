@@ -67,6 +67,11 @@ int main(int argc, char **argv)
         library_row(lib, LIB_ALBUMS, albums.ids[i], main_txt, sizeof main_txt, meta, sizeof meta);
         printf("  %-40.40s %s\n", main_txt, meta);
     }
+    printf("\nFirst songs:\n");
+    for (int i = 0; i < songs.n && i < 8; i++) {
+        library_row(lib, LIB_SONGS, songs.ids[i], main_txt, sizeof main_txt, meta, sizeof meta);
+        printf("  %-40.40s %s\n", main_txt, meta);
+    }
     library_list_free(&albums);
     library_list_free(&artists);
     library_list_free(&songs);

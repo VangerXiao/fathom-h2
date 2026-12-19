@@ -1,0 +1,60 @@
+{
+ "release-groups": [
+  {
+   "id": "0f0f0f0f-0000-4000-8000-000000000009",
+   "title": "Tide Tables",
+   "primary-type": "Single",
+   "first-release-date": "2003-09-01",
+   "artist-credit": [
+    {
+     "name": "Farol Quartet",
+     "artist": {
+      "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "name": "Farol Quartet"
+     }
+    }
+   ]
+  },
+  {
+   "id": "0f0f0f0f-0000-4000-8000-000000000002",
+   "title": "Tide Tables",
+   "primary-type": "Album",
+   "first-release-date": "1971",
+   "artist-credit": [
+    {
+     "name": "Vela",
+     "artist": {
+      "id": "aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff",
+      "name": "Vela"
+     }
+    }
+   ]
+  },
+  {
+   "id": "0f0f0f0f-0000-4000-8000-000000000001",
+   "title": "Tide Tables (Deluxe Edition)",
+   "primary-type": "Album",
+   "secondary-types": [
+    "Live"
+   ],
+   "first-release-date": "2003-11-03",
+   "artist-credit": [
+    {
+     "name": "Farol Quartet",
+     "joinphrase": " & ",
+     "artist": {
+      "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "name": "Farol Quartet"
+     }
+    },
+    {
+     "name": "Ana Brisa",
+     "artist": {
+      "id": "aaaaaaaa-bbbb-4ccc-8ddd-111111111111",
+      "name": "Ana Brisa"
+     }
+    }
+   ]
+  }
+ ]
+}

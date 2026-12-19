@@ -42,7 +42,8 @@ if [ -f "$BINARIES_DIR/fathom-player" ]; then
     [ -f "$BINARIES_DIR/fathom-avrcp" ] && cp "$BINARIES_DIR/fathom-avrcp" "$sd/fathom/bin/"
     rm -rf "$sd/fathom/assets/fonts" "$sd/fathom/assets/themes"
     cp -r "$repo/assets/fonts" "$repo/assets/themes" "$sd/fathom/assets/"
-    cp "$repo/assets/logo.png" "$sd/fathom/assets/"
+    cp "$repo/assets/logo.png" "$sd/fathom/assets/"   # the player's start-up logo (the bootloader's picture)
+    cp "$repo/assets/logo-hat.png" "$sd/fathom/assets/"   # the same with a Christmas hat: the player's, December 1 to January 6
     cp "$repo/assets/radio.txt" "$sd/fathom/assets/"   # example stations: used until there's a fathom/radio.txt
     rm -rf "$sd/fathom/assets/fonts/src"     # font sources: for rebuilding fonts, not for the player
 fi

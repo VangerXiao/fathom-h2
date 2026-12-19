@@ -7,6 +7,8 @@
  *
  *   fathom-decode-check PATH_OR_URL [SECONDS]      (default 20)
  *   DC_VERBOSE=1: FFmpeg's own messages too
+ *   DC_SEEK=S: the decoder sought to S seconds first (a file's far end:
+ *              a file over 4 GB, say)
  *
  * 1. what FFmpeg makes of it: the container, its streams (a cover's size),
  *    its chapters (as podcast.c's pod_file_chapters reads them)
@@ -96,8 +98,15 @@ int main(int argc, char **argv)
     t0 = now_s();
     decoder_t *d = decoder_open(path, &fmt);
     if (!d) { printf("decoder: can't open\n"); return 1; }
-    printf("decoder: %s, %u Hz, %u channel(s), %u bits, opened in %.1f s\n", fmt.codec, (unsigned)fmt.rate,
-           (unsigned)fmt.channels, (unsigned)fmt.bits, now_s() - t0);
+    printf("decoder: %s, %u Hz, %u channel(s), %u bits, %.1f s long, opened in %.1f s\n", fmt.codec, (unsigned)fmt.rate,
+           (unsigned)fmt.channels, (unsigned)fmt.bits, fmt.rate ? (double)fmt.total_frames / fmt.rate : 0.0, now_s() - t0);
+    const char *seek = getenv("DC_SEEK");
+    if (seek && *seek) {
+        double at = atof(seek);
+        t0 = now_s();
+        int sr = decoder_seek(d, (uint64_t)(at * fmt.rate));
+        printf("decoder: sought to %.1f s: %s, in %.2f s\n", at, sr ? "failed" : "done", now_s() - t0);
+    }
     static int32_t buf[4096 * 2];
     long long frames = 0, want = (long long)secs * fmt.rate;
     long peak = 0;

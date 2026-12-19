@@ -1,0 +1,115 @@
+{
+ "batchcomplete": true,
+ "query": {
+  "pages": [
+   {
+    "pageid": 41,
+    "ns": 0,
+    "title": "Q999999953",
+    "index": 4,
+    "entityterms": {
+     "label": [
+      "Ana Corvo Pires"
+     ],
+     "description": [
+      "made-up singer, not of the name"
+     ]
+    }
+   },
+   {
+    "pageid": 42,
+    "ns": 0,
+    "title": "Q999999952",
+    "index": 2,
+    "entityterms": {
+     "label": [
+      "Corvo Pires & Os Ventos"
+     ],
+     "alias": [
+      "Corvo Pires and the Winds"
+     ],
+     "description": [
+      "made-up band"
+     ]
+    }
+   },
+   {
+    "pageid": 43,
+    "ns": 0,
+    "title": "Q999999951",
+    "index": 3,
+    "entityterms": {
+     "label": [
+      "Corvo Pires"
+     ],
+     "description": [
+      "made-up comedian"
+     ]
+    }
+   },
+   {
+    "pageid": 44,
+    "ns": 0,
+    "title": "Q999999913",
+    "index": 1,
+    "entityterms": {
+     "label": [
+      "Marta Corvo"
+     ],
+     "alias": [
+      "Corvo Pires"
+     ],
+     "description": [
+      "made-up pianist"
+     ]
+    }
+   },
+   {
+    "pageid": 45,
+    "ns": 0,
+    "title": "Q999999954",
+    "index": 5,
+    "entityterms": {
+     "label": [
+      "Corvo Piresa Band"
+     ],
+     "description": [
+      "one letter more"
+     ]
+    }
+   },
+   {
+    "pageid": 46,
+    "ns": 0,
+    "title": "Q999999955",
+    "index": 6,
+    "entityterms": {
+     "label": [
+      "Os Ventos"
+     ],
+     "alias": [
+      "Corvo Pires's Winds",
+      "The Corvo Pires Trio"
+     ],
+     "description": [
+      "another band of the name"
+     ]
+    }
+   },
+   {
+    "pageid": 47,
+    "ns": 0,
+    "title": "Q999999956",
+    "index": 7,
+    "entityterms": {
+     "label": [
+      "Corvo Pires Quartet"
+     ],
+     "description": [
+      "a third"
+     ]
+    }
+   }
+  ]
+ }
+}

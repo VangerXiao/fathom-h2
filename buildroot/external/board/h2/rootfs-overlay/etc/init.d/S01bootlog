@@ -125,8 +125,15 @@ if [ -n "$disk" ]; then
 fi
 
 # The card stays mounted: the player runs from /mnt/sd/fathom (S90fathom).
+# cardboot: what a bootloader that only read the card (an exFAT one) left to
+# be written to it, an update's way back and the firmware out of flash,
+# before anything after this script loads a module or firmware from the card.
+# An ordinary start: a read of /proc/cmdline, no program run. With no card it
+# only gives back the memory of what was handed over.
+. /usr/lib/fathom/cardboot.sh
 if card_mount "$disk" > /dev/null; then
     [ -d /mnt/sd/fathom ] || mkdir -p /mnt/sd/fathom
+    cardboot mounted
     # The player and what its first screen is drawn with, read ahead while
     # the scripts after this one run (about a second, mostly waiting on
     # nothing the card does): the player then starts from memory. It read
@@ -147,4 +154,6 @@ if card_mount "$disk" > /dev/null; then
         head -c 262144 $F/library.db > /dev/null 2>&1
     ) &
     nice -n 19 sh "$0" report "$rsr" > /dev/null 2>&1 &
+else
+    cardboot
 fi

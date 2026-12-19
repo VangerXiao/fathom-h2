@@ -106,6 +106,9 @@ struct library {
 
 /* ---- library.c: statements and small things ---- */
 sqlite3_stmt *prep(sqlite3 *db, const char *sql);
+/* Scrobbling (library_plays.c): scrobble_counts(duration_ms, heard_ms) on a connection that writes plays */
+void scrobble_register(sqlite3 *db);
+#define LIB_SCROBBLE_KEEP 10000   /* plays kept for the services at most: the newest */
 int64_t db_int(sqlite3 *db, const char *sql, int64_t bind, int64_t otherwise);
 int db_text(sqlite3 *db, const char *sql, int64_t id, char *out, size_t cap);
 int64_t get_int_col(library_t *lib, const char *sql, int64_t id);

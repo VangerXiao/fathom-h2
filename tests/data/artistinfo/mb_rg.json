@@ -1,0 +1,38 @@
+{
+ "id": "0f0f0f0f-0000-4000-8000-000000000001",
+ "title": "Tide Tables",
+ "primary-type": "Album",
+ "first-release-date": "2003-11-03",
+ "genres": [
+  {
+   "name": "jazz",
+   "count": 5
+  },
+  {
+   "name": "fado",
+   "count": 2
+  },
+  {
+   "name": "choro",
+   "count": 9
+  },
+  {
+   "name": "pop",
+   "count": 1
+  }
+ ],
+ "relations": [
+  {
+   "type": "discogs",
+   "url": {
+    "resource": "https://www.discogs.com/master/1"
+   }
+  },
+  {
+   "type": "wikidata",
+   "url": {
+    "resource": "https://www.wikidata.org/wiki/Q999999801"
+   }
+  }
+ ]
+}

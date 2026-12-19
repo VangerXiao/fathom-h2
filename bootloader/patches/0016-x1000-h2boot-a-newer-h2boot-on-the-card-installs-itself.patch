@@ -1,0 +1,140 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] x1000: h2boot: a newer h2boot on the card installs itself
+
+Updates over Wi-Fi put files on the card. The bootloader is in the flash,
+which Linux on the H2 can't reach (no driver for the X1000's SFC in the
+kernel), so a release that changed h2boot needed the recovery menu's
+Install or update, by hand.
+
+Every h2boot loads the card's /uImage to the address its header names and
+jumps there. So the player can put the new h2boot on the card as /uImage
+(bootloader.bin as a uImage that loads at 0x80004000, where h2boot is
+linked, named "h2boot <id>"), with the kernel beside it as /uImage.prev and
+/fathom/boot-install saying what is asked for. boot_linux() now looks at
+/uImage before loading it (bootloader/fathom/bootinstall.c has the whole of
+it, bootinstall-h2boot.c the card and the flash):
+
+  - this very h2boot (the name's id is its own): if the marker asks for it,
+    the file to be written is checked against the marker, the flash's first
+    block is read, and written only if it differs, then read back; the
+    kernel goes back in place and is started as ever;
+  - another h2boot the marker asks for: loaded and jumped to, as a kernel
+    is. With the marker of an update on trial there (the player leaves it),
+    two starts that come to nothing end with the kernel back in place;
+  - an h2boot nothing asks for: the kernel beside it back in place.
+
+The kernel's command line begins with "fathom.h2boot=<id>", and with
+"fathom.blinstall=<what came of it>" when /uImage was an h2boot, for the
+player (app/net/update.c).
+
+An exFAT card does the same in exfatboot.c, reading only: the kernel beside
+the h2boot is started as the previous system, and Linux renames it into
+place.
+---
+--- a/bootloader/SOURCES
++++ b/bootloader/SOURCES
+@@ -90,6 +90,8 @@
+ x1000/bootlight.c
+ x1000/exfat.c
+ x1000/bootcount.c
++x1000/bootinstall.c
++x1000/bootinstall-h2boot.c
+ x1000/bootcpio.c
+ x1000/exfatboot.c
+ #endif
+--- a/bootloader/x1000/boot.c
++++ b/bootloader/x1000/boot.c
+@@ -33,6 +33,7 @@
+ #include "bootpick.h"
+ #include "bootlight.h"
+ #include "exfatboot.h"
++#include "bootinstall-h2boot.h"
+ #endif
+ #include <ctype.h>
+ #include <sys/types.h>
+@@ -71,7 +72,9 @@
+  * should not need any major target-specific modifications.
+  */
+ 
+-static int read_linux_args(const char* filename)
++/* Fathom: `front` goes before the file's text (h2boot's own words: the kernel
++ * cuts a long line at its end) */
++static int read_linux_args(const char* filename, const char* front)
+ {
+     if(check_disk(false) != DISK_PRESENT)
+         return -1;
+@@ -93,15 +96,18 @@
+     }
+ 
+     /* this isn't 100% correct but will be good enough */
++    size_t front_len = strlen(front);
+     off_t fsize = ffilesize(fd);
+-    if(fsize < 0 || fsize+1 > (off_t)max_size) {
++    if(fsize < 0 || fsize+1 > (off_t)max_size - (off_t)front_len) {
+         splashf(5*HZ, "Arguments too long");
+         ret = -4;
+         goto err_close;
+     }
+ 
+     char* buf = core_get_data(handle);
+-    core_shrink(handle, buf, fsize+1);
++    core_shrink(handle, buf, front_len+fsize+1);
++    memcpy(buf, front, front_len);
++    buf += front_len;
+ 
+     ssize_t rdres = read(fd, buf, fsize);
+     close(fd);
+@@ -176,9 +182,37 @@
+     int light = fathom_boot_light_level(has_card);
+     show_boot_logo();   /* Fathom: on screen while the kernel loads */
+     fathom_boot_light(light);
++    /* Fathom: /uImage may be no kernel but a newer h2boot, put there to
++     * install itself (bootinstall.c). This very one: it does so now, if the
++     * marker asks, and the kernel beside it goes back in place. (Before the
++     * count of starts below: this start has got as far as it had to.) */
++    const char* bl_word = NULL;
++    int chain = has_card ? fathom_chain_fat(&bl_word) : 0;
++    if(chain < 0)
++        return;
++    if(bl_word)
++        show_boot_logo();   /* (back over what was said on the way) */
+     /* Fathom: an update's kernel gets two starts to reach the player, then
+      * the one before it goes back in place (bootpick.c) */
+     int fell_back = has_card && fathom_boot_pick();
++    /* Fathom: another h2boot than this one, and asked for: started as a
++     * kernel is, and counted as one above, so that two starts of it that
++     * come to nothing end with the kernel back in place */
++    if(chain > 0 && !fell_back) {
++        struct uimage_header ch;
++        size_t ch_length;
++        int ch_handle = load_uimage_file("/uImage", &ch, &ch_length);
++        if(ch_handle >= 0) {
++            if(lcd_active())
++                lcd_dma_stop(MODE_INIT);
++            x1000_boot_linux(core_get_data(ch_handle), ch_length,
++                             (void*)uimage_get_load(&ch),
++                             (void*)uimage_get_ep(&ch), "");
++        }
++        if(fathom_chain_fat_failed(&bl_word) < 0)
++            return;
++        show_boot_logo();
++    }
+ #endif
+     struct uimage_header uh;
+     size_t img_length;
+@@ -191,7 +225,14 @@
+     if(handle < 0)
+         return;
+ 
+-    int args_handle = read_linux_args("/linux_cmdline.txt");
++#if defined(EROS_QN)
++    /* Fathom: which h2boot this is, and what came of installing it */
++    char front[96];
++    fathom_chain_words(front, sizeof(front), bl_word);
++#else
++    static const char front[] = "";
++#endif
++    int args_handle = read_linux_args("/linux_cmdline.txt", front);
+     if(args_handle < 0) {
+         core_free(handle);
+         return;

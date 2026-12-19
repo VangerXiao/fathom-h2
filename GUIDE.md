@@ -16,6 +16,13 @@ does.
 | Prev / Next | previous or next track | seek |
 | Power | screen off or on | switch off (2 seconds) |
 
+Turning slowly past the end of Albums, Artists, Songs and the library's other lists takes
+you round to their start, and back; a fast spin stops at the end. Settings → Interface →
+**Lists go round** chooses where: **Library** (those lists, as shipped), **All** (also
+Home, Settings, the menus, the Queue, and the lists inside the library's: an artist's
+albums, an album's songs, folders), or **Off**. Radio, Podcasts, search results, Wi-Fi
+networks and Bluetooth devices always stop at their ends, and so do questions.
+
 With the screen off, Play, Prev, Next and the volume keys still work. To keep presses in a
 pocket or bag from doing anything, turn any of them off in Settings → Display → Keys with
 screen off (Power and headphone buttons always work).
@@ -135,8 +142,11 @@ shows the theme as you make it, and says when some text and its background have 
 you to press it twice.
 
 **Missing covers.** On an album without a cover (in Albums, on one of its songs, or on
-Now Playing), **Menu → Find cover** looks it up online, on MusicBrainz and then Apple,
-and shows what it finds one at a time: turn the wheel for another, **Play** to use it.
+Now Playing), **Menu → Find cover** looks it up online and shows what it finds one at a
+time: turn the wheel for another, **Play** to use it. It asks Apple's music catalogue
+first, which answers in a second or two, and MusicBrainz only for an album Apple doesn't
+have (a bootleg, a small label's): that takes a few seconds longer. The album's artist
+and title are what is sent.
 Settings → Library → **Find missing covers** does it for every album without a cover, once,
 and keeps only sure matches (the same artist and title, from a year that fits). When it's
 done it says how many it found and how many it wasn't sure of; Find cover shows you those.
@@ -148,7 +158,69 @@ same way, and the one you pick stays ahead of the album's own. **Menu → Remove
 takes a found one away: back to the album's own cover if it had one; if it had none, Find
 missing covers then leaves that album alone. Your music files are never changed, so other
 players still show their own covers. Finding covers needs Wi-Fi, and sends the album's
-artist and title.
+artist and title. With Wi-Fi off, Find cover offers to turn it on, then opens and waits
+for Wi-Fi before it looks, as Artist info does.
+
+**Scrobbling.** Settings → Library → **Scrobbling** sends the songs you listen to to your
+ListenBrainz or Libre.fm profile. For **ListenBrainz**, copy your user token from
+listenbrainz.org/settings into a text file named `listenbrainz.txt` in the card's `fathom`
+folder (over USB drive mode or the network drive), then press **Play** on ListenBrainz: the
+player checks the token and shows your user name. For **Libre.fm**, press **Play**: a code
+shows on the screen. Scan it with your phone, sign in there and allow Fathom; nothing is
+typed on the player. A song counts once you've heard half of it, or four minutes of a long
+one (a song under 30 seconds never counts). Songs are kept on the player and sent when Wi-Fi
+is on, up to 10,000 of them: the page says how many are waiting, and **Play** on that row
+sends them now. While Wi-Fi is on, the song playing also shows on your profile as it plays.
+What is sent is each song's artist, title, album, album artist, track number and length, and
+when you played it; radio stations and podcasts aren't sent. The player has no clock of its
+own: songs heard before it has had the time from the internet are dated once it has, and
+ones from a day it never went online are dated from when it was last turned off. **Play**
+twice on a service signs out, and the songs waiting for it are dropped (the token file stays
+on the card until you delete it). If a service no longer accepts the sign-in (the row says
+"Sign in again", or "Token not accepted"), its **Menu** has **Sign in again** and **Sign out**.
+
+**About an artist.** On an artist (in Artists or Album artists, or one found by Search),
+**Menu → Artist info** looks them up online and shows who they are. A song's menu has it
+too (in any list of songs, and on Now Playing), for who the song is by, and an album's,
+for the album's artist. It shows their picture across
+the top, a line of facts (a person or a group, where from, the years), the opening of
+their Wikipedia article, their genres and how many of their albums you have. Turn the
+wheel to read on. The facts come from Wikidata, the text and the picture from the
+English Wikipedia, and the end of the page says so, with the picture's author and licence
+(a picture without them isn't shown). The first time takes a few seconds: it is five
+or six questions, and Fathom says meanwhile what it's waiting for. An artist Wikidata
+doesn't know is looked up on MusicBrainz instead, which takes longer (10 to 30 seconds:
+MusicBrainz is often busy, and Fathom asks again until it answers). After that the answer
+is kept on the card (`fathom/artists/`) and opens at once, without Wi-Fi. It sends the
+artist's name to Wikidata, and the title of one of their albums when several artists
+have that name, to tell them apart; MusicBrainz, when it is asked, gets both. An album
+artist that is two names together ("A con B", "A & B") shows the first of them. When
+nobody of that name is found, it says so; when Wikipedia has no article, you get the
+facts alone.
+
+**About an album.** **Menu → Album info**, on an album or on a song (in a list or on Now
+Playing), does the same for the album: its cover as you have it, who it's by, what it is
+(a studio album, a live one, a compilation) and its year, the opening of its Wikipedia
+article, then its genres, its record label and how many of its songs you have. It takes a
+few seconds the first time and is kept on the card after that, like an artist's. It
+sends the album's title and its artist's name to Wikidata (the title alone for an album
+by various artists), and to MusicBrainz only when Wikidata doesn't know the album. No
+picture is fetched: the cover is your own. Albums whose title is written another way
+there than on your files (many classical ones) may not be found.
+
+**The wrong one, or out of date.** On either page, **Menu → Look up again** asks afresh
+instead of showing what's kept: for an article that has changed, or a page kept without
+one. **Not the right artist** (**Not the right album** on an album's page) is for a
+namesake: Fathom passes over the one shown, remembers that it isn't yours, and shows the
+next one of that name it finds. When there is no other it says so, and Look up again from
+there starts over from the first. It chooses only among entries that carry the same
+name, so an artist listed there under another spelling isn't found this way.
+
+If Wi-Fi is off when you ask for either page, Fathom offers to turn it on. Choose **Turn
+on Wi-Fi** and the page opens at once, says it is waiting for Wi-Fi, and looks things up
+by itself once it has connected; with Wi-Fi on and still joining, it opens and waits the
+same way. If Wi-Fi hasn't connected after 45 seconds the page says so, and Play tries
+again.
 
 **Names in Japanese, Korean and Chinese.** Fathom's own fonts don't hold these
 characters, so such names show as boxes until you get a language pack. Settings →
@@ -217,6 +289,12 @@ Settings → Bluetooth, turn it on, put the headphones in pairing mode, choose *
 headphones** and select them. Playback moves to them while they're connected, the volume
 keys set their volume, and their own buttons play, pause and skip. Menu on a paired
 device forgets it.
+
+Headphones can drop the player from their own list (the list was full, or they were
+reset) while the player still has them. Connecting then fails, and Fathom asks **Pair
+headphones again?** Put the headphones in pairing mode and choose **Forget and pair
+again**: Fathom forgets them, looks for them for about 25 seconds and pairs. **Not now**
+leaves them in the list.
 
 Wired headphones plugged in while Bluetooth ones are connected take the sound, and playback
 goes on in them. Unplug them and the sound goes back to the Bluetooth ones, if they are
@@ -391,7 +469,8 @@ Wi-Fi connects (GitHub's server for the time instead, when the time server doesn
 answer); if you've added podcasts, their feeds and new episodes (Settings → Podcasts);
 and, when you open Radio, your stations' logos, from the address each station has, from
 its website, or by asking the station directory (see Internet radio). Everything else goes
-out when you ask for it: Find stations, Find podcasts, Find cover, playing a station.
+out when you ask for it: Find stations, Find podcasts, Find cover, Artist info, playing a
+station.
 Every request says it comes from Fathom, and most say which version.
 
 To update: Settings → About → **Check for updates** (it reads **Update available** once
@@ -446,7 +525,7 @@ Update** as in [INSTALL.md](INSTALL.md). Your settings and library are where you
 Fathom keeps its settings, library and cover cache in the card's `fathom` folder, and
 that's where you add things of your own: `radio.txt`, `eq/`, `themes/`, `lang/` and
 `packs/` (all above). `podcasts/` holds your shows, their episodes' downloads and where you left each;
-`lyrics/` the lyrics found online; `waves.bin` the songs' waveforms, for themes that draw one (each measured the first time its song plays; deleted, they are measured again); `radio-icons/` your stations' logos and what the station directory said about them, fetched and asked again if you delete them. Wi-Fi passwords and the network drive's password are kept there too, so anyone
+`lyrics/` the lyrics found online; `waves.bin` the songs' waveforms, for themes that draw one (each measured the first time its song plays; deleted, they are measured again); `radio-icons/` your stations' logos and what the station directory said about them, fetched and asked again if you delete them; `artists/` what Artist info looked up, each artist's text and picture (deleted, they're looked up again the next time you ask). Wi-Fi passwords and the network drive's password are kept there too, so anyone
 holding the card can read them.
 
 More for the technically minded (SSH, logs, recovery): [ADVANCED.md](ADVANCED.md).

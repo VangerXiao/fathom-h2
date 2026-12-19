@@ -1,0 +1,91 @@
+{
+ "batchcomplete": true,
+ "query": {
+  "pages": [
+   {
+    "pageid": 41,
+    "ns": 0,
+    "title": "Q999999804",
+    "index": 1,
+    "entityterms": {
+     "label": [
+      "Tide Tables"
+     ],
+     "description": [
+      "2003 single by Farol Quartet"
+     ]
+    }
+   },
+   {
+    "pageid": 42,
+    "ns": 0,
+    "title": "Q999999802",
+    "index": 3,
+    "entityterms": {
+     "label": [
+      "Tide Tables"
+     ],
+     "description": [
+      "1971 album by singer-songwriter Vela"
+     ]
+    }
+   },
+   {
+    "pageid": 43,
+    "ns": 0,
+    "title": "Q999999801",
+    "index": 2,
+    "entityterms": {
+     "label": [
+      "Tide Tables"
+     ],
+     "alias": [
+      "Tide Tables (album)"
+     ],
+     "description": [
+      "2003 studio album by Farol Quartet"
+     ]
+    }
+   },
+   {
+    "pageid": 44,
+    "ns": 0,
+    "title": "Q999999805",
+    "index": 4,
+    "entityterms": {
+     "label": [
+      "Tide Tables – The Lisbon Sessions"
+     ],
+     "description": [
+      "2010 live album by Farol Quartet"
+     ]
+    }
+   },
+   {
+    "pageid": 45,
+    "ns": 0,
+    "title": "Q999999806",
+    "index": 5,
+    "entityterms": {
+     "label": [
+      "Low Water"
+     ],
+     "description": [
+      "2001 album by Farol Quartet, before Tide Tables"
+     ]
+    }
+   },
+   {
+    "pageid": 46,
+    "ns": 0,
+    "title": "Property:P436",
+    "index": 6,
+    "entityterms": {
+     "label": [
+      "Tide Tables"
+     ]
+    }
+   }
+  ]
+ }
+}

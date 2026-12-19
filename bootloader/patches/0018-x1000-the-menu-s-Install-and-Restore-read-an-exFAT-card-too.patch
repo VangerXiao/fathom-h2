@@ -1,0 +1,198 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] x1000: the menu's Install and Restore read an exFAT card too
+
+Bootloader > Install or update and Restore only read a file:
+/bootloader.erosq or the backup. On an exFAT card, which Rockbox's FAT
+code can't mount, they now read it through bootloader/fathom's reader
+(exfatboot.c, fathom_exfat_source): the installer takes a source in place
+of the file it is given (installer_source), as microtar ops for the
+tarball and as reads for the backup. Backup, which writes a file, still
+says "Needs a FAT32 card". A FAT32 card goes the way it always has.
+---
+--- a/bootloader/x1000/install.c
++++ b/bootloader/x1000/install.c
+@@ -7,7 +7,7 @@
+  *                     \/            \/     \/    \/            \/
+  *
+  * Copyright (C) 2021-2022 Aidan MacDonald
+- * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-12-16): see bootloader/patches/
++ * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-12-18): see bootloader/patches/
+  * at https://github.com/raparc0r/fathom-h2
+  *
+  * This program is free software; you can redistribute it and/or
+@@ -44,11 +44,17 @@
+         return;
+     }
+ #if defined(EROS_QN)
+-    /* Fathom: all three go through Rockbox's FAT code, to read
+-     * /bootloader.erosq or to write and read back the backup. An exFAT card
+-     * is only read, and only by exfatboot.c: "Needs a FAT32 card". */
+-    if(fathom_needs_fat32())
++    /* Fathom: on an exFAT card, which only exfatboot.c reads, Install and
++     * Restore read /bootloader.erosq or the backup through it. Backup writes
++     * a file: "Needs a FAT32 card". */
++    bool exfat = fathom_exfat_card();
++    if(exfat && which == BACKUP) {
++        fathom_needs_fat32();
+         return;
++    }
++    static const struct installer_source exfat_source = {
++        fathom_exfat_source_read, fathom_exfat_source_seek, NULL,
++    };
+ #endif
+ 
+     const char* msg;
+@@ -64,12 +70,23 @@
+     int rc;
+     nand_read_retries = 0;
+     nand_read_resets = 0;
++#if defined(EROS_QN)
++    const char* file = which == INSTALL ? "/bootloader." BOOTFILE_EXT : BOOTBACKUP_FILE;
++    if(exfat && fathom_exfat_source(file) < 0)
++        rc = IERR_FILE_NOT_FOUND;
++    else {
++        installer_source = exfat ? &exfat_source : NULL;
++#endif
+     switch(which) {
+     case INSTALL: rc = install_bootloader("/bootloader." BOOTFILE_EXT); break;
+     case BACKUP:  rc = backup_bootloader(BOOTBACKUP_FILE); break;
+     case RESTORE: rc = restore_bootloader(BOOTBACKUP_FILE); break;
+     default: return;
+     }
++#if defined(EROS_QN)
++        installer_source = NULL;
++    }
++#endif
+ 
+     static char buf[64], detail[96];
+     snprintf(buf, sizeof(buf), "%s (%d)", installer_strerror(rc), rc);
+--- a/firmware/target/mips/ingenic/installer-ingenic.c
++++ b/firmware/target/mips/ingenic/installer-ingenic.c
+@@ -7,6 +7,8 @@
+  *                     \/            \/     \/    \/            \/
+  *
+  * Copyright (C) 2021 Aidan MacDonald
++ * Changed for Fathom by m11n/raparc0r (2026-12-18): see bootloader/patches/
++ * at https://github.com/raparc0r/fathom-h2
+  *
+  * This program is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU General Public License
+@@ -25,6 +27,43 @@
+ #include "file.h"
+ #include "microtar-rockbox.h"
+ #include <stddef.h>
++
++#if defined(EROS_QN)
++/* Fathom: the file read through installer_source, for microtar */
++const struct installer_source* installer_source;
++
++static int source_read(void* stream, void* data, unsigned size)
++{
++    (void)stream;
++    int n = installer_source->take(installer_source->ctx, data, size);
++    return n < 0 ? MTAR_EREADFAIL : n;
++}
++
++static int source_write(void* stream, const void* data, unsigned size)
++{
++    (void)stream, (void)data, (void)size;
++    return MTAR_EWRITEFAIL;
++}
++
++static int source_seek(void* stream, unsigned pos)
++{
++    (void)stream;
++    return installer_source->move(installer_source->ctx, pos) < 0 ? MTAR_ESEEKFAIL : MTAR_ESUCCESS;
++}
++
++static int source_close(void* stream)
++{
++    (void)stream;
++    return MTAR_ESUCCESS;
++}
++
++static const mtar_ops_t source_ops = {
++    .read = source_read,
++    .write = source_write,
++    .seek = source_seek,
++    .close = source_close,
++};
++#endif
+ 
+ struct update_part {
+     const char* filename;
+@@ -206,6 +245,12 @@
+     }
+ 
+     /* get the tarball */
++#if defined(EROS_QN)
++    if(installer_source) {
++        mtar_init(u.tar, MTAR_READ, &source_ops, NULL);
++        rc = MTAR_ESUCCESS;
++    } else
++#endif
+     rc = mtar_open(u.tar, filename, O_RDONLY);
+     if(rc != MTAR_ESUCCESS) {
+         if(rc == MTAR_EOPENFAIL)
+@@ -292,13 +337,30 @@
+         goto error;
+ 
+     /* read from file */
++    ssize_t cnt;
++#if defined(EROS_QN)
++    if(installer_source) {
++        cnt = 0;
++        while((size_t)cnt < u.img_len) {
++            int n = installer_source->take(installer_source->ctx, u.img_buf + cnt, u.img_len - cnt);
++            if(n < 0)
++                cnt = -1;
++            if(n <= 0)
++                break;
++            cnt += n;
++        }
++    } else {
++#endif
+     fd = open(filename, O_RDONLY);
+     if(fd < 0) {
+         rc = IERR_FILE_NOT_FOUND;
+         goto error;
+     }
+ 
+-    ssize_t cnt = read(fd, u.img_buf, u.img_len);
++    cnt = read(fd, u.img_buf, u.img_len);
++#if defined(EROS_QN)
++    }
++#endif
+     if(cnt < 0 || (size_t)cnt != u.img_len) {
+         rc = IERR_FILE_IO;
+         goto error;
+--- a/firmware/target/mips/ingenic/installer-ingenic.h
++++ b/firmware/target/mips/ingenic/installer-ingenic.h
+@@ -7,6 +7,8 @@
+  *                     \/            \/     \/    \/            \/
+  *
+  * Copyright (C) 2021 Aidan MacDonald
++ * Changed for Fathom by m11n/raparc0r (2026-12-18): see bootloader/patches/
++ * at https://github.com/raparc0r/fathom-h2
+  *
+  * This program is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU General Public License
+@@ -52,4 +54,18 @@
+ extern int restore_bootloader(const char* filename);
+ extern const char* installer_strerror(int rc);
+ 
++#if defined(EROS_QN)
++/* Fathom: what install_bootloader() and restore_bootloader() read in place
++ * of the file they are given, while it is set: a file on no FAT volume (an
++ * exFAT card, which bootloader/fathom's exfatboot.c reads). take: bytes,
++ * fewer only at the end, or <0; move (to a byte): 0, or <0. (Not "read",
++ * which file.h makes a macro.) */
++struct installer_source {
++    int (*take)(void* ctx, void* buf, unsigned size);
++    int (*move)(void* ctx, unsigned pos);
++    void* ctx;
++};
++extern const struct installer_source* installer_source;
++#endif
++
+ #endif /* __INSTALLER_INGENIC_H__ */

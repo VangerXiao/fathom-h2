@@ -25,7 +25,7 @@ CONFIG_PANIC_TIMEOUT=10
 # CONFIG_SENSORS_ADS7828 is not set
 # CONFIG_SCSI is not set
 
-# Blue LED heartbeat, microSD, FAT
+# Blue LED heartbeat, microSD, FAT and exFAT
 CONFIG_LEDS_TRIGGERS=y
 CONFIG_LEDS_TRIGGER_HEARTBEAT=y
 CONFIG_REGULATOR=y
@@ -37,6 +37,14 @@ CONFIG_FAT_DEFAULT_IOCHARSET="iso8859-1"
 CONFIG_NLS_CODEPAGE_437=y
 CONFIG_NLS_ISO8859_1=y
 CONFIG_NLS_UTF8=y
+# A card formatted exFAT (what cards over 32 GB come as): the kernel's own driver, built in
+# as FAT's is (the card is the first thing mounted). Names in UTF-8, as FAT's.
+CONFIG_EXFAT_FS=y
+CONFIG_EXFAT_DEFAULT_IOCHARSET="utf8"
+# Loop devices, as a module that isn't put on the card (post-build.sh): only to try exFAT
+# on an H2 whose card is FAT32, from an image file (tools/exfat/loopdev.c).
+CONFIG_BLK_DEV_LOOP=m
+CONFIG_BLK_DEV_LOOP_MIN_COUNT=0
 CONFIG_TMPFS=y
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y

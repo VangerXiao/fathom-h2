@@ -44,7 +44,11 @@
 #define LV_USE_BUTTON      0
 #define LV_USE_BUTTONMATRIX 0
 #define LV_USE_CALENDAR    0
-#define LV_USE_CANVAS      0
+/* (QR codes: Settings > Library > Scrobbling signs in by one, drawn by the UI itself
+ * with LVGL's qrcodegen. LVGL builds its QR widget only with the canvas: both unused,
+ * dropped from the player when it is linked) */
+#define LV_USE_CANVAS      1
+#define LV_USE_QRCODE      1
 #define LV_USE_CHART       0
 #define LV_USE_CHECKBOX    0
 #define LV_USE_DROPDOWN    0

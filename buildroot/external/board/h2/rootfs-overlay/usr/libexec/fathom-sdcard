@@ -85,7 +85,7 @@ add)
     fi
     # (the disk's uevent comes after its partitions are read: their nodes are there)
     if ! dev=$(card_mount "$DEVNAME"); then
-        say "card added ($DEVNAME), but it can't be mounted (not FAT?)"
+        say "card added ($DEVNAME), but it can't be mounted (not FAT32 or exFAT?)"
         card_wait
         exit 0
     fi

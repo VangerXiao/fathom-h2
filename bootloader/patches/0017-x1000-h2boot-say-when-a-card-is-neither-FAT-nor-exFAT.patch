@@ -1,0 +1,41 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] x1000: h2boot: say when a card is neither FAT nor exFAT
+
+A card Rockbox mounts no FAT volume of and exfatboot.c can't open as
+exFAT (NTFS, a card never formatted, one that can't be read) failed at
+/uImage with "Can't open file". Linux, and "Linux (previous system)",
+now say "Can't read the SD card: it needs to be FAT32 or exFAT" for
+10 s, then the menu as before. (In place of the held patch that said a
+card needs to be FAT32, now that exFAT ones start.)
+---
+--- a/bootloader/x1000/boot.c
++++ b/bootloader/x1000/boot.c
+@@ -7,7 +7,7 @@
+  *                     \/            \/     \/    \/            \/
+  *
+  * Copyright (C) 2021-2022 Aidan MacDonald
+- * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-12-16): see bootloader/patches/
++ * Changed for Fathom by m11n/raparc0r (2026-11-15 to 2026-12-18): see bootloader/patches/
+  * at https://github.com/raparc0r/fathom-h2
+  *
+  * This program is free software; you can redistribute it and/or
+@@ -171,6 +171,10 @@
+         boot_linux_exfat(0);
+         return;
+     }
++    /* Fathom: a card that is neither FAT nor exFAT (NTFS, or not formatted)
++     * said so, rather than left to fail at /uImage (exfatboot.c) */
++    if(fathom_card_unreadable())
++        return;
+     /* Fathom: first, the Bluetooth and Wi-Fi firmware onto the card, from
+      * the stock system in the flash, if it isn't there yet */
+     fathom_copy_firmware(false);
+@@ -266,6 +270,8 @@
+         boot_linux_exfat(FATHOM_EXFAT_PREV);
+         return;
+     }
++    if(fathom_card_unreadable())
++        return;
+ 
+     int fd = open("/uImage.prev", O_RDONLY);
+     if(fd < 0) {

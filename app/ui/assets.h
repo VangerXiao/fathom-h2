@@ -76,8 +76,12 @@ void ui_theme_applied(const theme_t *t);
 int ui_theme_px_fonts(void);
 
 /* The boot logo (logo.png in the assets folder, 320x240), decoded; NULL if
- * it's missing. ui_logo_release() frees it once nothing draws it. */
+ * it's missing. ui_logo_release() frees it once nothing draws it. With
+ * ui_logo_hat(1) first, logo-hat.png (the same with a Christmas hat) if it's
+ * there, and ui_logo_hat_shown() says it was. */
 const lv_image_dsc_t *ui_logo(void);
+void ui_logo_hat(int on);
+int ui_logo_hat_shown(void);
 void ui_logo_release(void);
 
 #endif

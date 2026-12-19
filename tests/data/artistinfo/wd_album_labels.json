@@ -1,0 +1,95 @@
+{
+ "entities": {
+  "Q999999860": {
+   "type": "item",
+   "id": "Q999999860",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "album"
+    }
+   }
+  },
+  "Q999999861": {
+   "type": "item",
+   "id": "Q999999861",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "studio album"
+    }
+   }
+  },
+  "Q999999862": {
+   "type": "item",
+   "id": "Q999999862",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "extended play"
+    }
+   }
+  },
+  "Q999999901": {
+   "type": "item",
+   "id": "Q999999901",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Farol Quartet"
+    }
+   }
+  },
+  "Q999999911": {
+   "type": "item",
+   "id": "Q999999911",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Vela"
+    }
+   }
+  },
+  "Q999999870": {
+   "type": "item",
+   "id": "Q999999870",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Rio Largo Records"
+    }
+   }
+  },
+  "Q999999871": {
+   "type": "item",
+   "id": "Q999999871",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Other Label"
+    }
+   }
+  },
+  "Q999999945": {
+   "type": "item",
+   "id": "Q999999945",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "jazz"
+    }
+   }
+  },
+  "Q999999943": {
+   "type": "item",
+   "id": "Q999999943",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "fado"
+    }
+   }
+  }
+ },
+ "success": 1
+}

@@ -137,4 +137,80 @@ int update_resume(const char *card, const char *stage);
 /* rm -r (for a stage): 0, -1. */
 int update_remove_tree(const char *dir);
 
+/* ---- a newer bootloader, which installs itself (bootloader/fathom/bootinstall.c) ----
+ *
+ * The bootloader (h2boot) is in the H2's flash, which Linux can't reach. A
+ * release brings what a new one needs to install itself in the card's
+ * fathom/boot/ (tools/bootloader/mkchain.py): h2boot.uimage, the bootloader
+ * as a system image the one in the flash starts from the card as it would a
+ * kernel; bootloader.erosq, what the new one then writes to the flash; and
+ * h2boot.txt, which names them. bootup_arm sets the card up for that start,
+ * and the player restarts; bootup_finish, at the start after it, clears up
+ * and says what came of it. Nothing here touches the flash.
+ *
+ * On the card while it is armed (and after a cut, until bootup_finish):
+ *   fathom/boot-install            what is asked for (the new h2boot reads it)
+ *   uImage                         the new h2boot
+ *   uImage.prev                    the system's kernel
+ *   uImage.older, fathom/wifi/modules.older
+ *                                  the kernel and modules from before the last
+ *                                  update, out of the way: h2boot's way back
+ *                                  (bootpick.c) puts modules.prev in place
+ *                                  with uImage.prev, and these modules aren't
+ *                                  that kernel's
+ *   fathom/boot-new                an update on trial, to the h2boot in the
+ *                                  flash: two starts that don't get to the
+ *                                  player, and it puts uImage.prev back
+ */
+#define BOOTUP_ID_MAX 24
+typedef struct {
+    char id[BOOTUP_ID_MAX + 1];             /* the release's h2boot */
+    uint32_t erosq_crc, erosq_size;         /* bootloader.erosq */
+    uint32_t image_crc, image_size;         /* h2boot.uimage */
+} bootup_release_t;
+
+/* What the card's fathom/boot/h2boot.txt says: 0, or -1 for none, one that
+ * doesn't say all of it, or files that aren't the lengths it gives. */
+int bootup_release(const char *card, bootup_release_t *r);
+
+/* From the kernel's command line: the h2boot that started this system
+ * ("fathom.h2boot=", "" from one before it said so) and what came of an
+ * install ("fathom.blinstall=", "" none). */
+void bootup_cmdline(const char *line, char *id, size_t id_cap, char *word, size_t word_cap);
+/* 1 when the h2boot that started this system was loaded over USB (a
+ * computer's jztool: "fathom.usb=1"), and so isn't the flash's: nothing is
+ * known then of what the flash holds. */
+int bootup_usb(const char *line);
+
+/* 1 if the release's h2boot isn't the one in the flash: running is the one
+ * that started this system, which is the flash's unless it was itself
+ * started from the card (word), and then only when it says it is in the
+ * flash now ("done", "same"). */
+int bootup_differs(const bootup_release_t *r, const char *running, const char *word);
+
+enum { BOOTUP_OK, BOOTUP_ERR_FILES, BOOTUP_ERR_BUSY, BOOTUP_ERR_SPACE, BOOTUP_ERR_WRITE };
+/* The card set up for the new h2boot to be started and install itself (dry:
+ * everything but the write, for a trial). BOOTUP_OK: restart now. Anything
+ * else: the card is as it was. ERR_FILES: fathom/boot isn't whole (each file
+ * is checked against h2boot.txt, by CRC). ERR_BUSY: an update is on trial
+ * or half undone, or /uImage isn't a kernel. */
+int bootup_arm(const char *card, int dry);
+
+enum {
+    BOOTUP_NONE,            /* nothing was armed */
+    BOOTUP_DONE,            /* written to the flash, and read back */
+    BOOTUP_SAME,            /* the flash had it already */
+    BOOTUP_TRIAL,           /* a trial: started from the card, nothing written */
+    BOOTUP_NOT_STARTED,     /* the new h2boot never said anything: not started, or it didn't come up */
+    BOOTUP_UNCHANGED,       /* it came up and didn't write, or wrote and put back what was there */
+    BOOTUP_BROKEN,          /* the write failed and what was there couldn't be put back */
+};
+/* At a start, with what its command line said (bootup_cmdline): the card
+ * back as it was before bootup_arm (the kernel as /uImage, the older one as
+ * /uImage.prev), and what came of it. One look at the card when nothing was
+ * armed. A start with no word, by the release's own h2boot: it is in the
+ * flash, so BOOTUP_DONE (the word was an earlier start's, cut while this
+ * cleared up). */
+int bootup_finish(const char *card, const char *running, const char *word);
+
 #endif

@@ -381,7 +381,12 @@ void usb_dac_poll(lv_timer_t *t)
 
 void bt_ui_toggle_or_do(int what, const char *addr)
 {
-    if (what == UI_BT_TOGGLE) settings_set_int("bluetooth.on", !bt_on());
+    /* (pressed while it says Starting, or Stopping after that: off, as bt_ui_do takes it; on was saved) */
+    if (what == UI_BT_TOGGLE) {
+        char busy[32];
+        int on = bt_ui_state(busy, sizeof busy);
+        settings_set_int("bluetooth.on", !on && strcmp(busy, "Starting") && strcmp(busy, "Stopping"));
+    }
     if (what == UI_BT_RANGE) {                   /* fathom-bt reads it as it starts bluez-alsa */
         settings_set_int("bluetooth.range", !settings_get_int("bluetooth.range", UI_BT_RANGE_DEFAULT));
         settings_save();
@@ -1021,8 +1026,11 @@ void bt_poll(lv_timer_t *t)
     unsigned s = bt_seq();
     if (s == seen) return;
     seen = s;
-    char msg[96];
-    if (bt_take_message(msg, sizeof msg)) ui_toast(msg, 2500);
+    char msg[160];
+    int msg_ms = bt_take_message(msg, sizeof msg);
+    if (msg_ms) ui_toast(msg, msg_ms);
+    char forgot[18], forgot_name[64];
+    if (bt_take_forgotten(forgot, sizeof forgot, forgot_name, sizeof forgot_name)) ui_bt_forgotten(forgot, forgot_name);
     ui_bt_changed();
     char pcm[200], name[64], last[18], busy[32];
     int have = bt_pcm(pcm, sizeof pcm, name, sizeof name);

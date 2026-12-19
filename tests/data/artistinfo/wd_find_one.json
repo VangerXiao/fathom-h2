@@ -1,0 +1,38 @@
+{
+ "batchcomplete": true,
+ "query": {
+  "pages": [
+   {
+    "pageid": 21,
+    "ns": 0,
+    "title": "Q999999921",
+    "index": 2,
+    "entityterms": {
+     "label": [
+      "Corvo Trio"
+     ],
+     "description": [
+      "made-up trio"
+     ]
+    }
+   },
+   {
+    "pageid": 22,
+    "ns": 0,
+    "title": "Q999999913",
+    "index": 1,
+    "entityterms": {
+     "label": [
+      "Marta Corvo"
+     ],
+     "alias": [
+      "Marta Vela Corvo"
+     ],
+     "description": [
+      "made-up pianist\nof Porto"
+     ]
+    }
+   }
+  ]
+ }
+}

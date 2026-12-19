@@ -1,0 +1,47 @@
+{
+ "created": "2026-12-14T00:00:00.000Z",
+ "count": 3,
+ "offset": 0,
+ "artists": [
+  {
+   "id": "99999999-8888-4777-8666-555555555555",
+   "type": "Person",
+   "score": 100,
+   "name": "Farol",
+   "sort-name": "Farol",
+   "aliases": [
+    {
+     "name": "Farol Quartet!",
+     "sort-name": "Farol Quartet",
+     "type": "Search hint"
+    }
+   ]
+  },
+  {
+   "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+   "type": "Group",
+   "score": 98,
+   "name": "Farol Quartet",
+   "sort-name": "Farol Quartet",
+   "country": "BR",
+   "disambiguation": "choro group from Recife",
+   "life-span": {
+    "begin": "2011",
+    "ended": null
+   }
+  },
+  {
+   "id": "11111111-2222-4333-8444-555555555555",
+   "type": "Group",
+   "score": 98,
+   "name": "Farol Quartet",
+   "sort-name": "Farol Quartet",
+   "country": "PT",
+   "disambiguation": "jazz quartet from Lisbon",
+   "life-span": {
+    "begin": "1998",
+    "ended": null
+   }
+  }
+ ]
+}

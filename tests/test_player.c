@@ -479,7 +479,17 @@ static void test_seek_cued(const char *dir)
     /* paused: there, and still paused; Play: from there */
     player_pause(p, 1);
     WAIT_FOR(p, (engine_status(eng, &st), st.state == ENG_PAUSED), SLOW);
+    /* (the chunk the engine was writing as the pause came still lands, and
+     * the place moves on by it, 46 ms: once that has, the place to seek from.
+     * Read before it, on the H2 once in ten runs, the seek went 46 ms past
+     * "15 s on from here" and the check below failed: 2026-12-13) */
     uint32_t before = now_pos(p);
+    for (int i = 0; i < SLOW / 100; i++) {
+        WAIT_FOR(p, 0, 100);
+        uint32_t now = now_pos(p);
+        if (now == before) break;
+        before = now;
+    }
     player_seek_by(p, 15000);
     WAIT_FOR(p, now_pos(p) + 100 >= before + 15000, SLOW);
     WAIT_FOR(p, 0, 200);                             /* (and it stays there: nothing plays on) */
@@ -487,6 +497,10 @@ static void test_seek_cued(const char *dir)
     at = now_pos(p);
     CHECK(!playing(p) && st.state == ENG_PAUSED && at + 100 >= before + 15000 && at <= before + 15000);
     if (!(at + 100 >= before + 15000 && at <= before + 15000)) fprintf(stderr, "paused seek: %u -> %u ms\n", before, at);
+    if (playing(p) || st.state != ENG_PAUSED)
+        fprintf(stderr, "paused seek: state %d, starting %d (paused %d), ended %d, error %d, seq %u, track %lld of %lld and %lld, "
+                "%u -> %u ms (the engine's %u of %u)\n", (int)st.state, st.starting, st.start_paused, st.ended, st.error, st.seq,
+                (long long)st.track_id, (long long)tr.ids[0], (long long)tr.ids[1], before, at, st.pos_ms, st.len_ms);
     before = at;
     player_toggle_pause(p);
     WAIT_FOR(p, playing(p), SLOW);
@@ -1710,6 +1724,22 @@ int main(void)
     test_sleep_step();
     char dir[200];
     t_mkdtemp(dir, sizeof dir, "fathom-test-player");
+    /* FATHOM_TEST_SEEK_CUED=N: only the seek on a cued or paused song, N times
+     * (a failure once in many runs on the H2: tools/h2-tests.sh, H2_TESTS_ENV) */
+    const char *only = getenv("FATHOM_TEST_SEEK_CUED");
+    if (only) {
+        for (int i = 0, n = atoi(only); i < n; i++) {
+            char sub[240];
+            snprintf(sub, sizeof sub, "%s/%d", dir, i);
+            mkdir(sub, 0755);
+            int was = t_fails;
+            test_seek_cued(sub);
+            if (t_fails != was) fprintf(stderr, "seek_cued: run %d of %d failed\n", i + 1, n);
+            t_rm_rf(sub);
+        }
+        t_rm_rf(dir);
+        return t_result();
+    }
     char path[256], music[300];
     snprintf(music, sizeof music, "%s/music", dir);
     mkdir(music, 0755);

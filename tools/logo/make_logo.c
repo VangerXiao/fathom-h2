@@ -4,11 +4,11 @@
  * make-logo: draw Fathom's boot screen (320x240): a drop falling into four
  * rings of ripples, and FATHOM below it, in Pixel Pastel's lavenders.
  *
- *   make-logo FONT.ttf OUT.png [CARD-OUT.h]
+ *   make-logo FONT.ttf OUT.png [CARD-OUT.h [HAT-OUT.png]]
  *
- * OUT.png (assets/logo.png) is what the player shows while it starts, and the
- * kernel's boot logo: png2ppm.py turns it into the kernel's format while
- * building, so it keeps to the kernel's 224 colours (every edge is one of 16
+ * OUT.png (assets/logo.png) is the bootloader's boot logo (png2rle.py, while
+ * building the bootloader) and README's. It keeps to 224 colours, the most the
+ * kernel's logo format took when the kernel drew it (every edge is one of 16
  * blends of its colour with the background). FONT is Atkinson Hyperlegible
  * Next Medium, as in the UI. The PNG is checked in; run this again only to
  * change the design.
@@ -18,6 +18,13 @@
  * card, so it's a picture, kept in the RAM disk. Each element is one colour
  * over the background, so a pixel is just its coverage (0-15), and runs of
  * those take about half the bytes png2rle.py's (count, colour) pairs would.
+ *
+ * HAT-OUT.png (assets/logo-hat.png, checked in) is the same picture with
+ * a small Christmas hat on the drop: the player shows it while it starts from
+ * December 1 to January 6 (the card's fathom/assets/logo-hat.png, beside the
+ * plain logo.png; see post-image.sh and device/main.c). The bootloader keeps the
+ * plain logo.png: it's part of the bootloader's id, and a new id would offer
+ * every H2 a bootloader update for a hat.
  */
 #include <math.h>
 #include <stdint.h>
@@ -39,7 +46,7 @@ static uint8_t g_rgb[H][W][3];
 /* card-out: coverage 0..LEVELS and the one colour drawn in each row */
 static uint8_t g_lvl[H][W];
 static uint32_t g_row_rgb[H];
-static int g_levels, g_clash;
+static int g_levels, g_clash, g_wide;
 
 /* Blend `rgb` over the picture with coverage cov[y][x] (0..1), quantised. */
 static void paint(float cov[H][W], uint32_t rgb)
@@ -117,6 +124,74 @@ static void drop(uint32_t rgb)
     paint(g_cov, rgb);
 }
 
+/* A closed outline of cubic curves: start x y, then (c1 c2 end) per curve. */
+static void outline(const float *p, int curves, uint32_t rgb)
+{
+    float poly[8 * 32][2];
+    int n = 0;
+    for (int c = 0; c < curves; c++) {
+        const float *q = p + c * 6 - 2;    /* q[0..1] the curve's start */
+        for (int i = 0; i < 32; i++) {
+            float t = i / 32.0f, u = 1 - t;
+            for (int k = 0; k < 2; k++)
+                poly[n][k] = u * u * u * q[k] + 3 * u * u * t * q[2 + k] + 3 * u * t * t * q[4 + k] + t * t * t * q[6 + k];
+            n++;
+        }
+    }
+    memset(g_cov, 0, sizeof g_cov);
+    for (int y = 0; y < 60; y++)
+        for (int x = 130; x < 190; x++) {
+            int in = 0;
+            for (int sy = 0; sy < SS; sy++)
+                for (int sx = 0; sx < SS; sx++) {
+                    float px = x + (sx + 0.5f) / SS, py = y + (sy + 0.5f) / SS;
+                    int odd = 0;
+                    for (int i = 0, j = n - 1; i < n; j = i++)
+                        if ((poly[i][1] > py) != (poly[j][1] > py) &&
+                            px < (poly[j][0] - poly[i][0]) * (py - poly[i][1]) / (poly[j][1] - poly[i][1]) + poly[i][0])
+                            odd = !odd;
+                    in += odd;
+                }
+            g_cov[y][x] = (float)in / (SS * SS);
+        }
+    paint(g_cov, rgb);
+}
+
+/* A stroke with round ends from (x0, y0) to (x1, y1), `w` wide; w = 0 and
+ * x0 = x1, y0 = y1 make it a dot of radius r. */
+static void stroke(float x0, float y0, float x1, float y1, float r, uint32_t rgb)
+{
+    float vx = x1 - x0, vy = y1 - y0, l2 = vx * vx + vy * vy;
+    memset(g_cov, 0, sizeof g_cov);
+    for (int y = 0; y < 60; y++)
+        for (int x = 130; x < 190; x++) {
+            int in = 0;
+            for (int sy = 0; sy < SS; sy++)
+                for (int sx = 0; sx < SS; sx++) {
+                    float px = x + (sx + 0.5f) / SS - x0, py = y + (sy + 0.5f) / SS - y0;
+                    float t = l2 > 0 ? (px * vx + py * vy) / l2 : 0;
+                    t = t < 0 ? 0 : t > 1 ? 1 : t;
+                    float dx = px - t * vx, dy = py - t * vy;
+                    in += dx * dx + dy * dy <= r * r;
+                }
+            g_cov[y][x] = (float)in / (SS * SS);
+        }
+    paint(g_cov, rgb);
+}
+
+/* The Christmas hat on the drop's tip: a red cone leaning a little right, a
+ * white band where it sits on the drop, a pompom at its point. */
+static void hat(void)
+{
+    static const float cone[] = {154.6f, 33.75f,
+                                 155.5f, 27.9f, 158.2f, 23.4f, 163.15f, 19.8f,
+                                 164.5f, 24.3f, 165.85f, 28.8f, 166.3f, 33.3f,
+                                 166.3f, 33.3f, 154.6f, 33.75f, 154.6f, 33.75f};
+    outline(cone + 2, 3, 0xD8414F);
+    stroke(154.15f, 34.65f, 166.3f, 33.75f, 2.25f, 0xF1EDFF);
+    stroke(163.6f, 19.35f, 163.6f, 19.35f, 2.52f, 0xF1EDFF);
+}
+
 /* Text centred on x = 160 with its baseline at `base`, `px` per em, extra `spacing`. */
 static int text(const char *font_path, const char *s, float px, float spacing, float base, uint32_t rgb)
 {
@@ -139,6 +214,7 @@ static int text(const char *font_path, const char *s, float px, float spacing, f
         width += adv * scale + (c[1] ? spacing + stbtt_GetCodepointKernAdvance(&info, c[0], c[1]) * scale : 0);
     }
     memset(g_cov, 0, sizeof g_cov);
+    g_wide = width > W - 8;
     float x = 160 - width / 2;
     for (const char *c = s; *c; c++) {
         int adv, lsb, x0, y0, x1, y1;
@@ -199,20 +275,28 @@ static int write_png(const char *path)
     return fclose(f) || bad ? -1 : 0;
 }
 
-/* The card-out screen: the drop alone, and what to do. Runs, row by row (none
- * crosses a row's end): a byte under 0x80 is 1-128 pixels of background; one
- * from 0x80 is 1-8 pixels (bits 0-2) at coverage 1-15 (bits 3-6). */
-static int card_out(const char *font, const char *out)
+/* The card-out screens: the drop alone, and what to do. Runs, row by row
+ * (none crosses a row's end): a byte under 0x80 is 1-128 pixels of
+ * background; one from 0x80 is 1-8 pixels (bits 0-2) at coverage 1-15
+ * (bits 3-6). Each screen's rows up to its first band's end are the drop
+ * alone, the same in every screen. */
+typedef struct { const char *s; float px, base; uint32_t rgb; } line_t;
+
+static int card_screen(FILE *f, const char *font, const char *name, const line_t *lines, int n_lines)
 {
+    memset(g_lvl, 0, sizeof g_lvl);
+    memset(g_row_rgb, 0, sizeof g_row_rgb);
+    g_clash = 0;
     g_levels = 1;
     drop(0xC3D3E4);
-    if (text(font, "No/bad card", 30, 0, 124, 0xF1EDFF) ||
-        text(font, "Put in a card with Fathom on it.", 19, 0, 160, 0xC3D3E4) ||
-        text(font, "Hold Power to switch off.", 15, 0, 214, 0x717BA6)) {
-        fprintf(stderr, "cannot use font %s\n", font);
-        return 1;
+    for (int k = 0; k < n_lines; k++) {
+        if (text(font, lines[k].s, lines[k].px, 0, lines[k].base, lines[k].rgb)) {
+            fprintf(stderr, "cannot use font %s\n", font);
+            return 1;
+        }
+        if (g_wide) { fprintf(stderr, "%s: \"%s\" is wider than the screen\n", name, lines[k].s); return 1; }
     }
-    if (g_clash) { fprintf(stderr, "two colours in one row\n"); return 1; }
+    if (g_clash) { fprintf(stderr, "%s: two colours in one row\n", name); return 1; }
     static uint8_t runs[W * H];
     int n = 0;
     for (int y = 0; y < H; y++)
@@ -229,34 +313,58 @@ static int card_out(const char *font, const char *out)
         if (g_row_rgb[y]) c = g_row_rgb[y];
         g_row_rgb[y] = c;
     }
-    FILE *f = fopen(out, "w");
-    if (!f) { fprintf(stderr, "cannot write %s\n", out); return 1; }
-    fprintf(f, "/* Generated by tools/logo/make_logo.c (make-logo FONT.ttf logo.png card_out.h): do not edit. */\n");
-    fprintf(f, "#define CARD_OUT_W %d\n#define CARD_OUT_H %d\n#define CARD_OUT_BG 0x%06x\n#define CARD_OUT_LEVELS %d\n",
-            W, H, (unsigned)BG, LEVELS);
-    fprintf(f, "/* the colour drawn over the background, up to (not including) each row */\n");
-    fprintf(f, "static const struct { unsigned short end; unsigned long rgb; } card_out_bands[] = {\n");
+    fprintf(f, "static const struct card_band %s_bands[] = {\n", name);
     int bands = 0;
     for (int y = 0; y < H; y++)
         if (y == H - 1 || g_row_rgb[y + 1] != g_row_rgb[y]) {
             fprintf(f, "    {%d, 0x%06x},\n", y + 1, (unsigned)g_row_rgb[y]);
             bands++;
         }
-    fprintf(f, "};\nstatic const unsigned char card_out_runs[%d] = {\n", n);
+    fprintf(f, "};\nstatic const unsigned char %s_runs[%d] = {\n", name, n);
     for (int i = 0; i < n; i += 16) {
         fprintf(f, "   ");
         for (int j = i; j < n && j < i + 16; j++) fprintf(f, " %d,", runs[j]);
         fprintf(f, "\n");
     }
     fprintf(f, "};\n");
-    if (fclose(f)) { fprintf(stderr, "cannot write %s\n", out); return 1; }
-    printf("%s: %d bands, %d bytes of runs\n", out, bands, n);
+    printf("%s: %d bands, %d bytes of runs\n", name, bands, n);
+    return 0;
+}
+
+/* card_out: a card pulled out, or one Linux can't use (the one screen for
+ * both, as before); card_tiny: an exFAT card whose clusters are so many that
+ * the kernel's map of them would take the memory the player needs (card.sh,
+ * card_exfat_too_many) */
+static int card_out(const char *font, const char *out)
+{
+    static const line_t out_lines[] = {
+        {"No/bad card", 30, 124, 0xF1EDFF},
+        {"Put in a card with Fathom on it.", 19, 160, 0xC3D3E4},
+        {"Hold Power to switch off.", 15, 214, 0x717BA6},
+    };
+    static const line_t tiny_lines[] = {
+        {"Can't use this card", 30, 124, 0xF1EDFF},
+        {"Its clusters are too small: format", 17, 154, 0xC3D3E4},
+        {"it again with the default", 17, 175, 0xC3D3E4},
+        {"allocation unit size.", 17, 196, 0xC3D3E4},
+        {"Hold Power to switch off.", 15, 226, 0x717BA6},
+    };
+    FILE *f = fopen(out, "w");
+    if (!f) { fprintf(stderr, "cannot write %s\n", out); return 1; }
+    fprintf(f, "/* Generated by tools/logo/make_logo.c (make-logo FONT.ttf logo.png card_out.h): do not edit. */\n");
+    fprintf(f, "#define CARD_OUT_W %d\n#define CARD_OUT_H %d\n#define CARD_OUT_BG 0x%06x\n#define CARD_OUT_LEVELS %d\n",
+            W, H, (unsigned)BG, LEVELS);
+    fprintf(f, "/* the colour drawn over the background, up to (not including) each row */\n");
+    fprintf(f, "struct card_band { unsigned short end; unsigned long rgb; };\n");
+    int bad = card_screen(f, font, "card_out", out_lines, (int)(sizeof out_lines / sizeof out_lines[0])) ||
+              card_screen(f, font, "card_tiny", tiny_lines, (int)(sizeof tiny_lines / sizeof tiny_lines[0]));
+    if (fclose(f) || bad) { fprintf(stderr, "cannot write %s\n", out); return 1; }
     return 0;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc != 3 && argc != 4) { fprintf(stderr, "usage: %s FONT.ttf OUT.png [CARD-OUT.h]\n", argv[0]); return 2; }
+    if (argc < 3 || argc > 5) { fprintf(stderr, "usage: %s FONT.ttf OUT.png [CARD-OUT.h [HAT-OUT.png]]\n", argv[0]); return 2; }
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++)
             for (int c = 0; c < 3; c++) g_rgb[y][x][c] = (BG >> (16 - 8 * c)) & 0xFF;
@@ -281,5 +389,10 @@ int main(int argc, char **argv)
     if (ncol > 224) { fprintf(stderr, "%d colours: the kernel takes 224 at most\n", ncol); return 1; }
     if (write_png(argv[2])) { fprintf(stderr, "cannot write %s\n", argv[2]); return 1; }
     printf("%s: %dx%d, %d colours\n", argv[2], W, H, ncol);
-    return argc == 4 ? card_out(argv[1], argv[3]) : 0;
+    if (argc == 5) {
+        hat();
+        if (write_png(argv[4])) { fprintf(stderr, "cannot write %s\n", argv[4]); return 1; }
+        printf("%s: %dx%d, with the hat\n", argv[4], W, H);
+    }
+    return argc >= 4 ? card_out(argv[1], argv[3]) : 0;
 }

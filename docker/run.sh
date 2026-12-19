@@ -40,8 +40,17 @@ tty_flag=""
 # (buildroot/build.sh): read here, where git also works in a worktree (whose
 # .git points outside /work). A number, so it splits into "-e VAR=..." as meant.
 sde=${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct 2>/dev/null || :)}
+# The tree's version (git describe), for the same reason: in a worktree git
+# can't answer inside the container, and the player's version in Settings >
+# About and the bootloader's would read "unknown" (device/CMakeLists.txt and
+# bootloader/build.sh ask git first and take this when it can't say).
+desc=${FATHOM_GIT_DESCRIBE:-$(git -C "$repo" describe --always --dirty 2>/dev/null || :)}
+# The Rockbox commit the repository records, for the bootloader's id (bootloader/build.sh)
+rbsha=${FATHOM_ROCKBOX_SHA:-$(git -C "$repo" rev-parse HEAD:bootloader/rockbox 2>/dev/null || :)}
 exec docker run --rm $tty_flag \
     ${sde:+-e SOURCE_DATE_EPOCH=$sde} \
+    ${desc:+-e FATHOM_GIT_DESCRIBE=$desc} \
+    ${rbsha:+-e FATHOM_ROCKBOX_SHA=$rbsha} \
     -v "$repo":/work \
     -v "$volume":/cache \
     "$image" "${@:-bash}"

@@ -39,6 +39,7 @@
 #include "core/fsafe.h"
 #include "core/logtrim.h"
 #include "net/netclock.h"
+#include "net/scrobble.h"
 #include "net/tls_wrap.h"
 #include "audio/mixer_alsa.h"
 #include "audio_route.h"
@@ -74,6 +75,7 @@
 #include "library/scripts.h"
 #include "net/podsync.h"
 #include "net/coverfind.h"
+#include "net/artistinfo.h"
 #include "net/lyricfind.h"
 #include "net/radioicon.h"
 #include "audio/crossfeed.h"
@@ -199,6 +201,10 @@ void player_library_upgrade(int from);    /* library_set_before_upgrade's: noted
 void update_parts_clean(void);           /* at a start: the .part files of an update's copy cut short */
 void card_writable_check(void);
 void hook_uninstall_do(int what);
+int  hook_bootloader_ready(void);           /* About > Update bootloader: there is one to install */
+void hook_bootloader_do(void);
+void bootloader_started(void);              /* at a start: what came of one asked for, and whether there is one to offer */
+void bootloader_auto_poll(void);            /* an update's new bootloader, installed by itself soon after the start */
 void uninstall_poll(void);
 
 /* ---- radiohooks.c: internet radio as the interface asks for it ---- */
@@ -232,7 +238,7 @@ void battery_log_poll(void);
 int hook_battery_report(batrep_t *rep, int days);
 void hook_battery_info(char *out, size_t cap);
 void save_state(int switching_off);      /* what any stop leaves on the card (power.c) */
-void restart_now(void);
+int  restart_now(void);
 void power_off(const char *why);
 void power_on_reason(char *out, size_t cap);
 void started_mark(void);

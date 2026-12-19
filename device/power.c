@@ -45,12 +45,15 @@ void save_state(int switching_off)
     queue_save();
 }
 
-/* The screen as it now is, everything on the card, and the restart. */
-void restart_now(void)
+/* The screen as it now is, everything on the card, and the restart.
+ * 0 asked (init stops the player), -1 not. */
+int restart_now(void)
 {
     lv_refr_now(NULL);
     sync();
-    if (system("/sbin/reboot") != 0) fprintf(stderr, "reboot failed\n");
+    if (system("/sbin/reboot") == 0) return 0;
+    fprintf(stderr, "reboot failed\n");
+    return -1;
 }
 
 void power_off(const char *why)

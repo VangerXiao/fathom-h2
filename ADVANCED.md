@@ -20,7 +20,8 @@ card. Fathom is for the H2 with the AXP2101 power chip (hardware revision 4, sol
 ## Backing up your H2 (recommended)
 
 The bootloader can copy the H2's whole flash to the card, factory data included. Keep the
-copy somewhere safe and never share it.
+copy somewhere safe and never share it. It writes to a FAT32 card only: with an exFAT card it
+says "Needs a FAT32 card", so put a FAT32 one in for this.
 
 1. Turn the H2 off. Hold **Vol+** while turning it on: the bootloader's menu appears.
 2. **Debug tools → Dump entire flash.** It takes a few minutes and writes `flash.img`
@@ -29,7 +30,27 @@ copy somewhere safe and never share it.
 
 ## Updating the bootloader
 
-Updates over Wi-Fi never touch the bootloader. When a release's notes say it changed:
+The bootloader is the small program in the H2's internal flash that starts Fathom from the
+card. An update that brings a new one installs it too: once the H2 has started again from
+the update and you've closed What's new, it says "Finishing the update", restarts, shows
+"Updating the bootloader" for a moment, and starts again. Keep it on until it has. It then says "The
+bootloader is updated".
+
+It waits for a later start if music is playing then, if the battery is under 30 % (unless
+it's plugged in), or in USB drive or DAC mode. It tries once by itself for each new
+bootloader; if that didn't work, **Settings → About** keeps a row **Update bootloader** to
+try again:
+
+1. Charge the H2 to 30 % or more, or plug it in.
+2. Choose **Update bootloader**, then **Update and restart**.
+3. The H2 restarts as above. It then says "The bootloader is updated", and the row is gone.
+
+If the new bootloader doesn't come up (the logo stays and nothing more happens, or the screen
+is dark), hold **Power** for ten seconds and turn the H2 on again. After two such starts it goes back by itself and says nothing has
+changed.
+
+The row isn't offered with a bootloader older than 0.10.0's. By hand, with any bootloader
+(FAT32 or exFAT card):
 
 1. Copy `bootloader.erosq` from the release's `recovery/` folder to the top of the card.
 2. Hold **Vol+** while turning the H2 on, and choose **Bootloader → Install or update**.
@@ -84,6 +105,15 @@ and use `sudo rockbox/utils/jztool/jztool` below (it needs root to reach the USB
    - **Bootloader → Install or update** installs Fathom's bootloader (with
      `bootloader.erosq` from `recovery/` at the top of the card).
 
+   **Dump entire flash**, **Bootloader → Backup** and the menu's other entries that write
+   to the card need a FAT32 card: with an exFAT one they say "Needs a FAT32 card". Linux,
+   **Install or update** and **Restore** work with either.
+
+   Install and Restore read the flash back after writing it and try again if it's wrong.
+   If it still isn't right, they put back what was there and say "Couldn't write: nothing
+   changed". Only "NAND write error" means the bootloader may be half written: keep the H2
+   on and choose **Install or update** again.
+
 ## The Bluetooth and Wi-Fi firmware
 
 Bluetooth and Wi-Fi need three files from the stock firmware: the Bluetooth chip's patch,
@@ -93,8 +123,8 @@ whenever it starts Fathom and one of them is missing. It only reads the flash.
 
 If it says it couldn't (for instance if the stock firmware is gone from the flash), it
 doesn't try again by itself. To try again: hold **Vol+** while turning the H2 on, then
-**Advanced → Copy BT/Wi-Fi firmware**. Or, from a backup of the flash, on a computer with
-Python 3:
+**Advanced → Copy BT/Wi-Fi firmware** (with an exFAT card, this starts Fathom, which writes
+the files). Or, from a backup of the flash, on a computer with Python 3:
 
 ```bash
 python3 recovery/extract-firmware.py --all flash.img DIR

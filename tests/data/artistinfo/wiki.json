@@ -1,0 +1,26 @@
+{
+ "batchcomplete": true,
+ "query": {
+  "normalized": [
+   {
+    "fromencoded": false,
+    "from": "Farol_Quartet",
+    "to": "Farol Quartet"
+   }
+  ],
+  "pages": [
+   {
+    "pageid": 1,
+    "ns": 0,
+    "title": "Farol Quartet",
+    "extract": "The Farol Quartet is a made-up jazz quartet from Lisbon, formed in 1998 by four students who never existed. It is here so that the tests have an article to read, with a first paragraph of a likely length.\n\n\nIts second paragraph says that the quartet's records were made in a studio by the river, that the bass player writes most of the tunes, and that none of this is true.\n  A third one, short, ends it.  \n",
+    "thumbnail": {
+     "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/00/Farol_Quartet_2019.jpg/330px-Farol_Quartet_2019.jpg",
+     "width": 320,
+     "height": 213
+    },
+    "pageimage": "Farol_Quartet_2019.jpg"
+   }
+  ]
+ }
+}

@@ -16,23 +16,32 @@ update file.
 
 **You need:**
 
-- a microSD card formatted **FAT32** (exFAT won't work: see below);
+- a microSD card, formatted **FAT32** or **exFAT** (as cards come from the shop);
 - the H2 charged above 50 %;
 - the release, `fathom-h2-VERSION.zip`, unzipped on a computer.
 
-### A FAT32 card
+### The card
 
-Cards bigger than 32 GB come formatted exFAT, which the H2's bootloader can't read, so
-they need formatting as FAT32 first. Formatting erases the card: copy anything on it to
-the computer first, and back afterwards. FAT32 works on cards of any size; it only can't
-hold a single file over 4 GB (an hour or more of DSD256, say).
+There's no need to format it: cards up to 32 GB come as FAT32, bigger ones as exFAT, and
+Fathom starts from either. exFAT can also hold a single file over 4 GB (an hour or more of
+DSD256, say), which FAT32 can't. Keep it to one partition, as cards come: with two, the
+bootloader and Fathom may not use the same one. Formatting it yourself, keep the default
+allocation unit (cluster) size: an exFAT card with very small ones (4 KB on a 256 GB card,
+say) needs more memory than the H2 has, and the H2 says "Can't use this card" instead of
+starting.
 
-- **Mac:** Disk Utility, View > Show All Devices, select the card itself (not the volume
-  under it), Erase: Format **MS-DOS (FAT)**, Scheme **Master Boot Record**.
-- **Windows:** its own formatter offers FAT32 only up to 32 GB. For a bigger card, use a
-  free formatter that does FAT32 at any size, such as Rufus (rufus.ie: Boot selection
-  "Non bootable", File system "Large FAT32").
-- **Linux:** `sudo mkfs.vfat -F 32 /dev/sdX1` (your card's partition).
+A few things in the bootloader's own menu write to the card (a backup of the flash, among
+them) and work on a FAT32 card only: they say "Needs a FAT32 card" on an exFAT one. For
+those, a small FAT32 card is enough.
+
+**Already using Fathom from a FAT32 card?** A bootloader from Fathom 0.28.0 or earlier
+reads FAT32 only. The update to this version installs the new one by itself (it restarts
+once more to do so); then the card's contents can be copied to an exFAT card.
+
+A card that is neither (formatted NTFS, or not formatted at all) makes the H2 say "Can't
+read the SD card: it needs to be FAT32 or exFAT". To format one on a Mac: Disk Utility,
+View > Show All Devices, select the card itself (not the volume under it), Erase: Format
+**ExFAT**, Scheme **Master Boot Record**. Formatting erases the card.
 
 ## 1. Put your music in a `Music` folder
 

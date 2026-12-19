@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -57,7 +58,7 @@ extern char **environ;
 #define BT_CLI "/mnt/sd/fathom/bt/usr/bin/bluealsa-cli"
 
 enum { CMD_NONE, CMD_START, CMD_STOP, CMD_SCAN, CMD_PAIR, CMD_CONNECT, CMD_DISCONNECT, CMD_FORGET, CMD_VOLUME,
-       CMD_RESTART };
+       CMD_RESTART, CMD_REPAIR };
 
 static struct {
     pthread_mutex_t mu;
@@ -74,7 +75,9 @@ static struct {
     char pcm[200], pcm_addr[18], last[18];
     int vol;                      /* 0..127, -1 unknown */
     int max;                      /* the volume limit, 0..127 */
-    char msg[96];                 /* a toast for the UI, once */
+    char msg[160];                /* a toast for the UI, once */
+    int msg_ms;                   /* and how long it stays up */
+    char forgot[18];              /* headphones that have forgotten this player, for the UI's question, once */
     unsigned seq;
     int pcm_dirty;                /* bluez-alsa said something changed: look again */
     int health_due;               /* the monitor ended at once: is everything still there? */
@@ -91,6 +94,16 @@ static int addr_ok(const char *a)
 
 static void changed_locked(void) { B.seq++; }
 
+/* Turning Bluetooth off or on (or starting it again for new audio settings)
+ * has been asked and the worker hasn't come to it yet: what's said
+ * meanwhile. The worker may be searching (8 s) or trying the headphones of
+ * last time (up to 30 s): the switch went on saying what it said, as if the
+ * press hadn't been taken. As Wi-Fi's (wifi.c), which the owner reported. */
+static const char *soon_locked(void)
+{
+    return B.cmd == CMD_STOP || B.cmd == CMD_RESTART ? "Stopping" : B.cmd == CMD_START ? "Starting" : "";
+}
+
 static void set_busy(const char *b)
 {
     pthread_mutex_lock(&B.mu);
@@ -99,12 +112,39 @@ static void set_busy(const char *b)
     pthread_mutex_unlock(&B.mu);
 }
 
-static void say(const char *m)
+static void say_for(const char *m, int ms)
 {
     pthread_mutex_lock(&B.mu);
     snprintf(B.msg, sizeof B.msg, "%s", m);
+    B.msg_ms = ms;
     changed_locked();
     pthread_mutex_unlock(&B.mu);
+}
+
+static void say(const char *m) { say_for(m, 2500); }
+
+/* fathom-bt's exit 4 from a connect or a pair: the headphones answered that
+ * they hold no key for this H2. They have forgotten it (their list was full,
+ * or they were reset) and the H2 hasn't forgotten them, so every try ends
+ * alike, with their connected and disconnected sounds one after the other;
+ * "are the headphones on?" sent the owner the wrong way (2026-12-13). What
+ * helps is asked instead: forget them here too and pair again, which one
+ * press does (bt_take_forgotten, the UI's question, CMD_REPAIR). At first
+ * it was only said, as what to do by hand. */
+#define BT_FORGOTTEN 4
+static void ask_forgotten(const char *addr)
+{
+    pthread_mutex_lock(&B.mu);
+    snprintf(B.forgot, sizeof B.forgot, "%s", addr);
+    changed_locked();
+    pthread_mutex_unlock(&B.mu);
+}
+
+/* ...from a pairing just made (they were asked, and still hold no key): no
+ * question, which would only pair again the same way */
+static void say_not_kept(void)
+{
+    say_for("The headphones didn't keep the pairing: put them in pairing mode and pair again", 6000);
 }
 
 /* ADDR|NAME|ICON|FLAG lines into devices (paired = 1 for the paired list).
@@ -247,6 +287,15 @@ int bt_radio_taken(uint32_t since)
     return end && clock_ms32_set() - end < 60000 && (int32_t)(end - since) >= 0;
 }
 
+/* Bluetooth turned off (the switch pressed) while a start is under way: waiting for it to end */
+static int stop_waiting(void)
+{
+    pthread_mutex_lock(&B.mu);
+    int stop = B.cmd == CMD_STOP;
+    pthread_mutex_unlock(&B.mu);
+    return stop;
+}
+
 static void do_cmd(int cmd, const char *addr)
 {
     char c[160], out[256];
@@ -258,7 +307,17 @@ static void do_cmd(int cmd, const char *addr)
     case CMD_START: {
         set_busy("Starting");
         LAT("bt: starting");
-        int ok = sh_run(FATHOM_BT " start 2>/dev/null", out, sizeof out) == 0;
+        /* Turned off while it starts (the switch pressed: bt_ui_do): the start is cut short there
+         * and then, with all it had started so far, and the stop that waits puts the rest away
+         * (fathom-bt stop: the daemons by their pid files, the chip off). Left to finish, Bluetooth
+         * came up for a moment before it went: headphones in reach joined, chimed, and were dropped
+         * (the owner, 2026-12-16: "Perhaps we kill it immediately?"). */
+        int st = sh_run_until(FATHOM_BT " start 2>/dev/null", out, sizeof out, SH_RUN_SECS, stop_waiting);
+        if (st == SH_STOPPED) {
+            LAT("bt: the start cut short");
+            return;                              /* (still off; "Stopping" is said, and the stop is next) */
+        }
+        int ok = st == 0;
         LAT("bt: started (%d)", ok);
         pthread_mutex_lock(&B.mu);
         B.on = ok;
@@ -278,12 +337,15 @@ static void do_cmd(int cmd, const char *addr)
              * case): no more, as paging takes the radio Wi-Fi shares (a station
              * took 5 s to start through 30 s of it). Headphones that come on
              * later connect by themselves. */
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < 4 && !stop_waiting(); i++) {   /* (turned off meanwhile: not tried) */
                 long t0 = (long)clock_ms();
-                if (radio_run(c, NULL, 0) == 0) break;
+                int st = radio_run(c, NULL, 0);
+                if (st == 0) break;
                 long took = (long)clock_ms() - t0;
                 LAT("bt: connect %d failed after %ld ms", i, took);
-                if (took >= BT_REFUSED_MS || i == 3) break;
+                /* (forgotten by them: another try is their two sounds again, and no more) */
+                if (st == BT_FORGOTTEN) { ask_forgotten(last); break; }
+                if (took >= BT_REFUSED_MS || i == 3 || stop_waiting()) break;
                 sleep(2);
             }
             LAT("bt: connect done");
@@ -315,15 +377,20 @@ static void do_cmd(int cmd, const char *addr)
         set_busy("Pairing");
         snprintf(c, sizeof c, FATHOM_BT " pair %s 2>/dev/null", addr);
         int st = radio_run(c, NULL, 0);
-        say(st == 0 ? "Paired and connected" : st == 2 ? "Paired: turn the headphones on to connect"
-                                                       : "Pairing didn't work: try pairing mode again");
+        if (st == BT_FORGOTTEN) say_not_kept();
+        else say(st == 0 ? "Paired and connected" : st == 2 ? "Paired: turn the headphones on to connect"
+                                                            : "Pairing didn't work: try pairing mode again");
         refresh_paired(NULL, 0);
         break;
     }
     case CMD_CONNECT:
         set_busy("Connecting");
         snprintf(c, sizeof c, FATHOM_BT " connect %s 2>/dev/null", addr);
-        if (radio_run(c, NULL, 0) != 0) say("Couldn't connect: are the headphones on?");
+        switch (radio_run(c, NULL, 0)) {
+        case 0: break;
+        case BT_FORGOTTEN: ask_forgotten(addr); break;
+        default: say("Couldn't connect: are the headphones on?");
+        }
         break;
     case CMD_DISCONNECT:
         set_busy("Disconnecting");
@@ -339,6 +406,45 @@ static void do_cmd(int cmd, const char *addr)
         pthread_mutex_unlock(&B.mu);
         refresh_paired(NULL, 0);
         break;
+    case CMD_REPAIR: {
+        /* Headphones that forgot this player, and the owner said to pair
+         * again: forgotten here too (the key kept for them is no use, and
+         * BlueZ won't pair over it), then looked for until they show up,
+         * which they do once in pairing mode, and paired. Three searches
+         * of 8 s: the time it takes to find and hold their button. Given
+         * up for anything else asked meanwhile (Bluetooth turned off). */
+        set_busy("Forgetting");
+        snprintf(c, sizeof c, FATHOM_BT " forget %s 2>/dev/null", addr);
+        sh_run(c, NULL, 0);
+        pthread_mutex_lock(&B.mu);
+        if (!strcmp(B.last, addr)) B.last[0] = '\0';
+        pthread_mutex_unlock(&B.mu);
+        refresh_paired(NULL, 0);
+        say_for("Put the headphones in pairing mode", 6000);
+        int seen = 0, other = 0;
+        for (int round = 0; round < 3 && !seen && !other; round++) {
+            char text[2048] = "";
+            ui_bt_dev_t found[MAX_DEV];
+            int n = 0;
+            set_busy("Searching");
+            if (radio_run(FATHOM_BT " scan 8 2>/dev/null", text, sizeof text) == 0) n = parse_devices(text, found, MAX_DEV, 0);
+            refresh_paired(found, n);
+            for (int i = 0; i < n; i++) seen |= !strcasecmp(found[i].addr, addr);
+            pthread_mutex_lock(&B.mu);
+            other = B.cmd != CMD_NONE;
+            pthread_mutex_unlock(&B.mu);
+        }
+        if (other) break;
+        if (!seen) { say_for("Headphones not found: put them in pairing mode, then choose them here", 6000); break; }
+        set_busy("Pairing");
+        snprintf(c, sizeof c, FATHOM_BT " pair %s 2>/dev/null", addr);
+        int st = radio_run(c, NULL, 0);
+        if (st == BT_FORGOTTEN) say_not_kept();
+        else say(st == 0 ? "Paired and connected" : st == 2 ? "Paired: turn the headphones on to connect"
+                                                            : "Pairing didn't work: try pairing mode again");
+        refresh_paired(NULL, 0);
+        break;
+    }
     }
     if (cmd != CMD_STOP) poll_pcm();
     set_busy("");
@@ -413,6 +519,8 @@ static void *worker(void *arg)
         char addr[18], pcm[200];
         snprintf(addr, sizeof addr, "%s", B.cmd_addr);
         snprintf(pcm, sizeof pcm, "%s", B.pcm);
+        /* (said since the press, soon_locked: said on, with no moment between of what the worker was at) */
+        if (soon_locked()[0]) snprintf(B.busy, sizeof B.busy, "%s", soon_locked());
         B.cmd = CMD_NONE;
         B.want_vol = -1;
         pthread_mutex_unlock(&B.mu);
@@ -542,6 +650,7 @@ static void bt_request(int cmd, const char *addr)
     pthread_mutex_lock(&B.mu);
     B.cmd = cmd;
     snprintf(B.cmd_addr, sizeof B.cmd_addr, "%s", addr && addr_ok(addr) ? addr : "");
+    if (soon_locked()[0]) changed_locked();   /* (what the switch says changes now) */
     pthread_cond_broadcast(&B.cv);   /* (the worker and the monitor wait on it) */
     pthread_mutex_unlock(&B.mu);
 }
@@ -565,7 +674,8 @@ int bt_ui_state(char *busy, size_t cap)
 {
     pthread_mutex_lock(&B.mu);
     int on = B.on;
-    snprintf(busy, cap, "%s", B.busy);
+    const char *soon = soon_locked();
+    snprintf(busy, cap, "%s", soon[0] ? soon : B.busy);
     pthread_mutex_unlock(&B.mu);
     return on;
 }
@@ -583,7 +693,8 @@ int bt_ui_devices(ui_bt_dev_t *out, int max)
 void bt_ui_do(int what, const char *addr)
 {
     pthread_mutex_lock(&B.mu);
-    int on = B.on, busy = B.busy[0] != '\0';
+    /* (soon: about to turn off or on, which is what the screen says then; nothing else replaces that) */
+    int on = B.on, busy = B.busy[0] != '\0', soon = soon_locked()[0] != '\0';
     ui_bt_dev_t d = {0};
     for (int i = 0; addr && i < B.n_dev; i++)
         if (!strcmp(B.dev[i].addr, addr)) d = B.dev[i];
@@ -591,7 +702,26 @@ void bt_ui_do(int what, const char *addr)
     /* one thing at a time; but the toggle always goes through (it waits its
      * turn): dropped while "Connecting" or "Searching", the setting was saved
      * as off with Bluetooth still on, and it stayed off at the next start */
-    if (busy && what != UI_BT_TOGGLE) return;
+    if (busy && what != UI_BT_TOGGLE && what != UI_BT_REPAIR) return;   /* (and the question's answer, asked once) */
+    if (soon && what != UI_BT_TOGGLE) return;
+    if (what == UI_BT_TOGGLE) {
+        /* Pressed while it says Starting: Bluetooth off, not a second start
+         * (it was asked to start again, and the setting saved as on). A
+         * start not yet begun is dropped; one under way is cut short where
+         * it is (do_cmd), and stopped. */
+        pthread_mutex_lock(&B.mu);
+        int starting = !B.on && (!strcmp(B.busy, "Starting") || B.cmd == CMD_START);
+        if (starting && B.cmd == CMD_START) {
+            B.cmd = CMD_NONE;
+            changed_locked();
+        } else if (starting) {
+            B.cmd = CMD_STOP;
+            changed_locked();                    /* ("Stopping" from now: it will, once started) */
+            pthread_cond_broadcast(&B.cv);
+        }
+        pthread_mutex_unlock(&B.mu);
+        if (starting) return;
+    }
     switch (what) {
     case UI_BT_TOGGLE: bt_request(on ? CMD_STOP : CMD_START, NULL); break;
     case UI_BT_SCAN: bt_request(CMD_SCAN, NULL); break;
@@ -601,6 +731,7 @@ void bt_ui_do(int what, const char *addr)
         bt_request(!d.paired ? CMD_PAIR : d.connected ? CMD_DISCONNECT : CMD_CONNECT, d.addr);
         break;
     case UI_BT_FORGET: if (d.addr[0]) bt_request(CMD_FORGET, d.addr); break;
+    case UI_BT_REPAIR: if (on && addr && addr_ok(addr)) bt_request(CMD_REPAIR, addr); break;
     }
 }
 
@@ -645,11 +776,24 @@ int bt_last(char *addr, size_t cap)
 int bt_take_message(char *out, size_t cap)
 {
     pthread_mutex_lock(&B.mu);
-    int any = B.msg[0] != '\0';
+    int ms = B.msg[0] != '\0' ? B.msg_ms : 0;
     snprintf(out, cap, "%s", B.msg);
     B.msg[0] = '\0';
     pthread_mutex_unlock(&B.mu);
-    return any;
+    return ms;
+}
+
+int bt_take_forgotten(char *addr, size_t cap, char *name, size_t ncap)
+{
+    pthread_mutex_lock(&B.mu);
+    int have = B.forgot[0] != '\0';
+    snprintf(addr, cap, "%s", B.forgot);
+    if (ncap) name[0] = '\0';
+    for (int i = 0; have && i < B.n_dev; i++)
+        if (!strcmp(B.dev[i].addr, B.forgot)) snprintf(name, ncap, "%s", B.dev[i].name);
+    B.forgot[0] = '\0';
+    pthread_mutex_unlock(&B.mu);
+    return have;
 }
 
 void bt_set(int on) { bt_request(on ? CMD_START : CMD_STOP, NULL); }

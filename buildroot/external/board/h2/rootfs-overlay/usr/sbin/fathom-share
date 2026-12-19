@@ -153,6 +153,13 @@ on)
     mount --bind "$MUSIC" $RUN/music && mount --bind $UP $RUN/upload && mount --bind /dev/null $RUN/dev/null &&
         mount --bind /dev/random $RUN/dev/random ||
         { unbind; say "couldn't mount $MUSIC for the drive"; exit 1; }
+    # The biggest upload, in KB. A FAT32 card holds no file of 4 GB; an exFAT one does (a long
+    # DSD or multichannel album in one file), and there the card's free space is the limit:
+    # 1 TB here, the most lighttpd's number is good for with room to spare.
+    maxreq=4194303
+    while read -r _ mnt fstype _; do
+        [ "$mnt" = /mnt/sd ] && [ "$fstype" = exfat ] && maxreq=1073741824
+    done < /proc/mounts
     cat > $RUN/lighttpd.conf <<CONF
 server.modules = ("mod_mbedtls", "mod_auth", "mod_authn_file", "mod_webdav", "mod_accesslog")
 # (root only to start, when it reads the certificate and its key: the paths after those
@@ -175,7 +182,7 @@ server.upload-dirs = ("/upload")
 # (each TLS connection holds about 40 KB of buffers; Finder opens a few)
 server.max-connections = 8
 server.max-fds = 64
-server.max-request-size = 4194303
+server.max-request-size = $maxreq
 server.feature-flags = ("server.graceful-shutdown-timeout" => 2)
 mimetype.assign = ("" => "application/octet-stream")
 auth.backend = "plain"

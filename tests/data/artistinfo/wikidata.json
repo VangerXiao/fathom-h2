@@ -1,0 +1,16 @@
+{
+ "entities": {
+  "Q999999901": {
+   "type": "item",
+   "id": "Q999999901",
+   "sitelinks": {
+    "enwiki": {
+     "site": "enwiki",
+     "title": "Farol Quartet",
+     "badges": []
+    }
+   }
+  }
+ },
+ "success": 1
+}

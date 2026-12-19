@@ -19,7 +19,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SOURCES = ['app/ui/ui_internal.h', 'app/ui/ui.c', 'app/ui/ui_header.c', 'app/ui/ui_np.c', 'app/ui/ui_slide.c', 'app/ui/ui_covers.c', 'app/ui/ui_rows.c', 'app/ui/ui_home.c', 'app/ui/ui_flow.c', 'app/ui/ui_coverfind.c', 'app/ui/ui_eq.c', 'app/ui/ui_theme_edit.c', 'app/ui/ui_radio.c', 'app/ui/ui_podcasts.c', 'app/ui/ui_clock.c', 'app/ui/ui_overlays.c', 'app/ui/ui_typing.c', 'app/ui/ui_scroll.c', 'app/ui/ui_context.c', 'app/ui/ui_settings.c', 'app/ui/ui_graphs.c', 'app/ui/ui_lyrics.c', 'app/ui/sound_text.h', 'app/net/radiodir.c',
+SOURCES = ['app/ui/ui_internal.h', 'app/ui/ui.c', 'app/ui/ui_header.c', 'app/ui/ui_np.c', 'app/ui/ui_slide.c', 'app/ui/ui_covers.c', 'app/ui/ui_rows.c', 'app/ui/ui_home.c', 'app/ui/ui_flow.c', 'app/ui/ui_coverfind.c', 'app/ui/ui_artistinfo.c', 'app/ui/ui_eq.c', 'app/ui/ui_theme_edit.c', 'app/ui/ui_radio.c', 'app/ui/ui_podcasts.c', 'app/ui/ui_clock.c', 'app/ui/ui_overlays.c', 'app/ui/ui_typing.c', 'app/ui/ui_scroll.c', 'app/ui/ui_context.c', 'app/ui/ui_settings.c', 'app/ui/ui_graphs.c', 'app/ui/ui_lyrics.c', 'app/ui/sound_text.h', 'app/net/radiodir.c',
            # (fathom-player's own pieces: main.c and the files cut out of it)
            'device/netglue.c', 'device/main.c', 'device/screen.c', 'device/early.c', 'device/output.c', 'device/usbmode.c', 'device/clockset.c',
            'device/updates.c', 'device/radiohooks.c', 'device/power.c', 'device/bgscan.c', 'device/packs.c',

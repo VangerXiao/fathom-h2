@@ -1,0 +1,31 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] exfat: an appending write's position taken after the checks that set it
+
+exfat_file_write_iter() keeps pos = iocb->ki_pos from before
+generic_write_checks(), which moves an O_APPEND write's ki_pos to the end
+of the file. For such a write pos is then the file descriptor's offset
+(0 for a file opened to append), and the sync at the end is handed
+iocb->ki_pos - pos: the file's whole size, as a ssize_t. On a 32-bit
+kernel that is negative once the file is past 2 GiB, and the write
+returns it: the data is on the card, the size is right, and the caller
+is told the write failed (busybox's cat said "Invalid argument" at
+2 GiB + 4 KiB, dd "error writing", a test's write() -2144333731 at
+2,150,629,469). The same stale pos also skipped the zeroing of a gap
+between the valid size and the end for an appending write.
+
+Take pos after the checks.
+
+Found on the H2 (MIPS32) writing a 4.5 GiB file to an exFAT card, the
+owner's test of 2026-12-18; pwrite() at the same place returned 4096.
+---
+--- a/fs/exfat/file.c
++++ b/fs/exfat/file.c
+@@ -649,6 +649,8 @@
+ 	ret = generic_write_checks(iocb, iter);
+ 	if (ret <= 0)
+ 		goto unlock;
++	/* where the write lands: an O_APPEND write's is the end, set just now */
++	pos = iocb->ki_pos;
+ 
+ 	if (iocb->ki_flags & IOCB_DIRECT) {
+ 		unsigned long align = pos | iov_iter_alignment(iter);

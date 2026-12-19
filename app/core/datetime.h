@@ -51,5 +51,8 @@ int64_t dt_to_time(const dt_t *d);
  * the others go round (Dec to Jan, 23 to 0 hours...); a day past the month's
  * end (Feb 30 after a change of month) becomes its last. */
 void dt_adjust(dt_t *d, int field, int dir);
+/* 1 from December 1 to January 6 (local: seconds since 1970 in the time
+ * zone): the player's start-up logo wears its Christmas hat then */
+int dt_hat_season(int64_t local);
 
 #endif

@@ -1,0 +1,161 @@
+{
+ "entities": {
+  "Q999999901": {
+   "type": "item",
+   "id": "Q999999901",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Farol Quartet"
+    }
+   },
+   "claims": {
+    "P31": [
+     {
+      "mainsnak": {
+       "snaktype": "value",
+       "property": "P31",
+       "hash": "0",
+       "datavalue": {
+        "value": {
+         "entity-type": "item",
+         "numeric-id": 999999960,
+         "id": "Q999999960"
+        },
+        "type": "wikibase-entityid"
+       }
+      },
+      "type": "statement",
+      "id": "x",
+      "rank": "normal"
+     }
+    ],
+    "P434": [
+     {
+      "mainsnak": {
+       "snaktype": "value",
+       "property": "P434",
+       "hash": "0",
+       "datavalue": {
+        "value": "11111111-2222-4333-8444-555555555555",
+        "type": "string"
+       }
+      },
+      "type": "statement",
+      "id": "x",
+      "rank": "normal"
+     }
+    ],
+    "P571": [
+     {
+      "mainsnak": {
+       "snaktype": "value",
+       "property": "P571",
+       "hash": "0",
+       "datavalue": {
+        "value": {
+         "time": "+1998-03-00T00:00:00Z",
+         "timezone": 0,
+         "before": 0,
+         "after": 0,
+         "precision": 10,
+         "calendarmodel": "http://www.wikidata.org/entity/Q1985727"
+        },
+        "type": "time"
+       }
+      },
+      "type": "statement",
+      "id": "x",
+      "rank": "normal"
+     }
+    ],
+    "P740": [
+     {
+      "mainsnak": {
+       "snaktype": "value",
+       "property": "P740",
+       "hash": "0",
+       "datavalue": {
+        "value": {
+         "entity-type": "item",
+         "numeric-id": 999999970,
+         "id": "Q999999970"
+        },
+        "type": "wikibase-entityid"
+       }
+      },
+      "type": "statement",
+      "id": "x",
+      "rank": "normal"
+     }
+    ],
+    "P495": [
+     {
+      "mainsnak": {
+       "snaktype": "value",
+       "property": "P495",
+       "hash": "0",
+       "datavalue": {
+        "value": {
+         "entity-type": "item",
+         "numeric-id": 999999942,
+         "id": "Q999999942"
+        },
+        "type": "wikibase-entityid"
+       }
+      },
+      "type": "statement",
+      "id": "x",
+      "rank": "normal"
+     }
+    ],
+    "P136": [
+     {
+      "mainsnak": {
+       "snaktype": "value",
+       "property": "P136",
+       "hash": "0",
+       "datavalue": {
+        "value": {
+         "entity-type": "item",
+         "numeric-id": 999999945,
+         "id": "Q999999945"
+        },
+        "type": "wikibase-entityid"
+       }
+      },
+      "type": "statement",
+      "id": "x",
+      "rank": "normal"
+     },
+     {
+      "mainsnak": {
+       "snaktype": "value",
+       "property": "P136",
+       "hash": "0",
+       "datavalue": {
+        "value": {
+         "entity-type": "item",
+         "numeric-id": 999999943,
+         "id": "Q999999943"
+        },
+        "type": "wikibase-entityid"
+       }
+      },
+      "type": "statement",
+      "id": "x",
+      "rank": "normal"
+     }
+    ]
+   },
+   "sitelinks": {
+    "enwiki": {
+     "site": "enwiki",
+     "title": "Farol Quartet",
+     "badges": []
+    }
+   }
+  }
+ },
+ "success": 1
+}

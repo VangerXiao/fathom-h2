@@ -8,6 +8,8 @@ MNT=/mnt/sd
 CARD_OUT=/var/run/fathom-card-out       # (exists while the card is out or unusable)
 CARDOUT_PID=/var/run/fathom-cardout.pid
 BOOTLOG_BUSY=/var/run/fathom-bootlog.busy   # (exists while S01bootlog's report is being written to the card)
+CARD_WHY=/var/run/fathom-card-why       # ("clusters": an exFAT card refused, card_exfat_too_many; fathom-cardout says so)
+CARD_MAX_CLUSTERS=16777216
 
 # Hundredths of a second since the kernel started, in $cs, for the scripts
 # that time what they wait for (no program run: read is the shell's own, and
@@ -30,8 +32,29 @@ card_disk() {
     return 1
 }
 
-# Mount disk $1 on /mnt/sd: its first partition, or the whole disk (FAT either
-# way); prints the device it mounted.
+# An exFAT volume on $1 with more than CARD_MAX_CLUSTERS clusters. The kernel
+# reads the volume's map of them (a bit each) in whole at mount and keeps it,
+# with a buffer head for each 512 bytes of it (fs/exfat/balloc.c): about
+# 2.3 MB at the limit, of the H2's 26 MB. A card formatted as computers do by
+# default stays under it up to 2 TB (128 KB clusters); 4 KB clusters on a
+# 256 GB card would take 9 MB, and the player would run out. Read from the
+# volume's first sector: "EXFAT" at 3, the count at 92 (little-endian, as the
+# H2 is). Anything else, or a sector that can't be read: not refused here.
+card_exfat_too_many() {
+    [ "$(dd if="$1" bs=1 skip=3 count=5 2>/dev/null)" = EXFAT ] || return 1
+    ce_n=$(od -An -tu4 -j92 -N4 "$1" 2>/dev/null) || return 1
+    for ce_w in $ce_n; do ce_n=$ce_w; done      # (the number alone: od pads it, before and maybe after)
+    case "$ce_n" in ''|*[!0-9]*) return 1 ;; esac
+    # (a count of 9 digits or more is over it: no 32-bit sum in the shell)
+    [ ${#ce_n} -gt 8 ] || [ "$ce_n" -gt $CARD_MAX_CLUSTERS ]
+}
+
+# Mount disk $1 on /mnt/sd: its first partition, or the whole disk; FAT32 or
+# exFAT (the kernel has both, and each refuses the other's at once, by its
+# first sector); prints the device it mounted.
+# The partition that has Fathom on it, when the first hasn't: a card a Mac
+# formatted with a GUID table may start with a small FAT32 partition (EFI)
+# before the exFAT one, and the first partition would mount, empty.
 # gid=33, fmask and dmask 0002: every file root's and writable by www-data's
 # group too, which only the network drive's lighttpd runs as (fathom-share:
 # shut in a folder of its own that holds the music folder alone). FAT has
@@ -44,11 +67,45 @@ card_disk() {
 # read-only (its default), which here means nothing is saved, at every start,
 # until someone repairs the card on a computer (there's no fsck on the H2).
 # Carrying on lets the next save replace the bad entry instead.
+# exFAT takes the same options with the same meaning (fs/exfat/super.c), and
+# has no more of a journal or a check on the H2 than FAT has.
+# An exFAT volume with too many clusters isn't mounted (card_exfat_too_many),
+# and CARD_WHY says so when nothing else is.
 card_mount() {
     [ -n "$1" ] || return 1
-    for d in /dev/${1}p1 /dev/$1; do
-        [ -b "$d" ] && mount -t vfat -o rw,noatime,dirsync,errors=continue,gid=33,fmask=0002,dmask=0002 "$d" $MNT 2>/dev/null && { echo "$d"; return 0; }
+    rm -f $CARD_WHY
+    cm_many=
+    cm_opts=rw,noatime,dirsync,errors=continue,gid=33,fmask=0002,dmask=0002
+    cm_first=
+    cm_devs=
+    for d in /dev/${1}p1 /dev/${1}p2 /dev/${1}p3 /dev/${1}p4; do [ -b "$d" ] && cm_devs="$cm_devs $d"; done
+    [ -n "$cm_devs" ] || cm_devs=/dev/$1            # (no partition table: the whole disk)
+    for d in $cm_devs; do
+        [ -b "$d" ] || continue
+        for card_fs in vfat exfat; do
+            [ $card_fs = exfat ] && card_exfat_too_many "$d" && { cm_many=1; break; }
+            mount -t $card_fs -o $cm_opts "$d" $MNT 2>/dev/null || continue
+            card_has_fathom && { echo "$d"; return 0; }
+            [ -n "$cm_first" ] || cm_first="$d:$card_fs"
+            umount $MNT 2>/dev/null
+            break
+        done
     done
+    # Partitions, and none of them mounts: the whole disk, as before (a card
+    # formatted without a table whose first sector happens to look like one)
+    if [ -z "$cm_first" ] && [ "$cm_devs" != /dev/$1 ] && [ -b /dev/$1 ]; then
+        for card_fs in vfat exfat; do
+            [ $card_fs = exfat ] && card_exfat_too_many /dev/$1 && { cm_many=1; break; }
+            mount -t $card_fs -o $cm_opts /dev/$1 $MNT 2>/dev/null || continue
+            card_has_fathom && { echo /dev/$1; return 0; }
+            cm_first=/dev/$1:$card_fs
+            umount $MNT 2>/dev/null
+            break
+        done
+    fi
+    # None has Fathom: the first that mounted, as it always was (the callers say what's missing)
+    [ -n "$cm_first" ] && mount -t "${cm_first#*:}" -o $cm_opts "${cm_first%:*}" $MNT 2>/dev/null && { echo "${cm_first%:*}"; return 0; }
+    [ -n "$cm_many" ] && echo clusters > $CARD_WHY
     return 1
 }
 

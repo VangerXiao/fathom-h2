@@ -23,7 +23,7 @@ static const int POD_KEEPS[] = {1, 2, 3, 5};
 static const int POD_CLEANS[] = {1, 3, 7, 30, 0};            /* days; 0 = never */
 static const int POD_SPEEDS[] = {100, 125, 150, 175, 200};   /* percent */
 /* (the last, Files not read, only while there are any: library_rows()) */
-static const setting_t LIBRARY_ROWS[] = {ST_RESCAN, ST_FIND_COVERS, ST_N_SONGS, ST_N_ALBUMS, ST_N_ARTISTS, ST_N_PLAYLISTS, ST_N_UNREAD};
+static const setting_t LIBRARY_ROWS[] = {ST_RESCAN, ST_FIND_COVERS, ST_SCROBBLE, ST_N_SONGS, ST_N_ALBUMS, ST_N_ARTISTS, ST_N_PLAYLISTS, ST_N_UNREAD};
 static const setting_t USB_ROWS[] = {ST_USB_COMPUTER, ST_USB_DRIVE, ST_USB_DAC};
 static const int AUTO_OFFS[] = {5, 15, 30, 0};               /* minutes; 0 = never */
 static const setting_t DISPLAY_ROWS[] = {ST_BRIGHTNESS, ST_TIMEOUT, ST_DIM, ST_ON_CHARGING, ST_DARK_KEYS};
@@ -318,10 +318,13 @@ void setting_row(setting_t st, int editing, char *main, size_t mn, char *meta, s
         snprintf(main, mn, "%s", tr("Artist names in Albums"));
         snprintf(meta, tn, "%s", on_off(album_artists_on()));
         break;
-    case ST_WRAP:
-        snprintf(main, mn, "%s", tr("Library lists go round"));
-        snprintf(meta, tn, "%s", on_off(settings_get_int("display.wrap", UI_WRAP_DEFAULT)));
+    case ST_WRAP: {
+        static const char *const W[] = {"Off", "Library", "All"};
+        int v = settings_get_int("display.wrap", UI_WRAP_DEFAULT);
+        snprintf(main, mn, "%s", tr("Lists go round"));
+        snprintf(meta, tn, "%s", tr(W[v <= 0 ? 0 : v >= 2 ? 2 : 1]));
         break;
+    }
     case ST_COVERS: {
         static const char *const W[] = {"Off", "Albums", "Songs", "Albums, songs"};
         snprintf(main, mn, "%s", tr("Covers in lists"));
@@ -498,6 +501,7 @@ void setting_row(setting_t st, int editing, char *main, size_t mn, char *meta, s
     case ST_N_ARTISTS: snprintf(main, mn, "%s", tr("Artists")); snprintf(meta, tn, "%d", S.lib_counts[2]); break;
     case ST_N_PLAYLISTS: snprintf(main, mn, "%s", tr("Playlists")); snprintf(meta, tn, "%d", S.lib_counts[3]); break;
     case ST_N_UNREAD: snprintf(main, mn, "%s", tr("Files not read")); snprintf(meta, tn, "%d", S.lib_unread); break;
+    case ST_SCROBBLE: scrobble_setting_row(main, mn, meta, tn); break;
     case ST_TIMEOUT: {
         int t = screen_timeout();
         snprintf(main, mn, "%s", tr("Screen off after"));
@@ -531,7 +535,7 @@ static const char *setting_help(setting_t st)
     case ST_ALBUM_ARTISTS:
         if (grid_layout()) return "Display artist name in album search results. Current theme's album grid shows names only.";
         return "Display artist name when browsing albums.";
-    case ST_WRAP: return "Turn slowly past the end of Albums, Artists, Songs and the library's other lists to their start, and back.";
+    case ST_WRAP: return "Turn slowly past the end of a list to its start, and back. Library: Albums, Artists, Songs and the like. All: also Home, Settings, the menus, the Queue and the lists inside the library's.";
     case ST_BRIGHTNESS: return "How bright the screen is. Press <Play>, then turn the wheel.";
     case ST_TIMEOUT: return "How long the screen stays on. Saves battery.";
     case ST_DIM: return "Dims the screen 5 seconds before it turns off.";
@@ -570,6 +574,7 @@ static const char *setting_help(setting_t st)
     case ST_RESCAN: return "Read the music folder again, showing how far it has got. Files not read before are tried again. <Back> lets it carry on while you listen.";
     case ST_FIND_COVERS: return "Finds covers online for albums without one. Keeps only sure matches.";
     case ST_N_SONGS: case ST_N_ALBUMS: case ST_N_ARTISTS: case ST_N_PLAYLISTS: return "Library counts.";
+    case ST_SCROBBLE: return "Send the songs you listen to to ListenBrainz or Libre.fm.";
     case ST_N_UNREAD: return "Music files Fathom couldn't read: damaged, or ones that stopped it. They aren't in the library. Rescan tries them again.";
     case ST_USB_COMPUTER: return "What to do when plugged into a computer.";
     case ST_USB_DRIVE: return "Use the player as a USB drive, to copy music.";
@@ -631,6 +636,7 @@ static const char *row_help(const level_t *l)
              : i == 3 || i == 4 ? "Username and password for the network drive."
              : i == 5 ? "Check it matches when your computer warns about the connection."
              : "Generate a new password.";
+    case L_SCROBBLE: return scrobble_help(i);
     case L_SSH:
         if (!S.hooks.ssh_state) return NULL;
         if (i == 0) return "Turns SSH on or off.";
@@ -643,6 +649,7 @@ static const char *row_help(const level_t *l)
         switch (about_row(i)) {
         case AB_RESET: return "Reset all settings to defaults. Press <Play> twice.";
         case AB_UNINSTALL: return "Put the player back on HiBy's own firmware.";
+        case AB_BOOTLOADER: return "This version of Fathom came with a newer bootloader, the program that starts the player.";
         case AB_AUTO: return "Check for updates three times a day over Wi-Fi.";
         case AB_CHECK: return "Check for a newer version of Fathom.";
         case AB_TIPS: return "The keys worth knowing, as shown after installing.";
@@ -655,6 +662,12 @@ static const char *row_help(const level_t *l)
             if (!strcmp(S.about_lbl[i], "Charge cycles")) return "Battery wear, in full charges used.";
             return NULL;
         }
+    case L_BL_ASK:
+        return i == 0 ? "The player restarts, updates its bootloader and starts again. Keep it on until it has."
+                      : "It stays here, in Settings > About.";
+    case L_BT_ASK:
+        return i == 0 ? "Forgets them here too, then looks for them for 25 seconds and pairs."
+                      : "They stay in the list. Their menu has Forget this device.";
     case L_UPD_ASK:
         return i == 0 ? "Download and install it. Also in Settings > About."
                       : "Hide it from Home until a newer version is out.";
@@ -794,7 +807,11 @@ void setting_ok(setting_t st)
         push_ui(L_HOME_EDIT, "Home screen items", 0);
         ui_toast("<Play> shows or hides. <Menu>: Move", 2500);
         break;
-    case ST_WRAP: setting_flip("display.wrap", UI_WRAP_DEFAULT); break;
+    case ST_WRAP: {                                /* Off, Library, All */
+        int v = settings_get_int("display.wrap", UI_WRAP_DEFAULT);
+        settings_set_int("display.wrap", v <= 0 ? 1 : v == 1 ? 2 : 0);
+        break;
+    }
     case ST_CLOCK_HOURS: settings_set_int("clock.hours", ui_clock_12h() ? 24 : 12); break;
     case ST_ALBUM_ARTISTS:
         settings_set_int("display.album_artists", !album_artists_on());
@@ -853,6 +870,7 @@ void setting_ok(setting_t st)
     case ST_RESCAN: if (S.hooks.rescan) S.hooks.rescan(); ui_show_scan(); break;
     case ST_FIND_COVERS: covers_find_all(); break;
     case ST_N_UNREAD: push_ui(L_UNREAD, "Files not read", 0); break;
+    case ST_SCROBBLE: push_ui(L_SCROBBLE, "Scrobbling", 0); break;
     case ST_USB_DRIVE: if (S.hooks.usb_drive) S.hooks.usb_drive(); break;
     case ST_USB_COMPUTER: {      /* Ask, USB drive, USB DAC, Just charge */
         static const int order[] = {UI_USB_ASK, UI_USB_DRIVE, UI_USB_DAC, UI_USB_CHARGE};

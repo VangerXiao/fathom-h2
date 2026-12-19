@@ -874,7 +874,7 @@ void player_pause(player_t *p, int on)
  * one still starting, or the last of the queue after it ended (its play is
  * counted already) was never heard, and the engine's position is the track
  * before's: it made a play, or an early skip, of a song nobody listened to. */
-typedef struct { int64_t id; int early, valid; } played_t;
+typedef struct { int64_t id, heard_ms; int early, valid; } played_t;   /* (heard_ms: for scrobbling) */
 
 static played_t record_take(player_t *p, int skipped_by_user)
 {
@@ -885,6 +885,9 @@ static played_t record_take(player_t *p, int skipped_by_user)
         engine_status(p->eng, &st);
         if (st.state == ENG_STOPPED || st.starting || st.track_id != p->cur.id) return r;
         r.early = st.pos_ms < EARLY_SKIP_MS;
+        r.heard_ms = st.pos_ms;         /* (where it was left: a seek counts as heard, as other players have it) */
+    } else {
+        r.heard_ms = p->cur.duration_ms;   /* (played to its end) */
     }
     r.id = p->cur.id;
     r.valid = 1;
@@ -894,7 +897,7 @@ static played_t record_take(player_t *p, int skipped_by_user)
 static void record_put(player_t *p, const played_t *r)
 {
     /* (written by the library's own thread: on this one, the UI's, it held the screen at every song's end) */
-    if (r->valid) library_played_later(p->lib, r->id, r->early, now_s());
+    if (r->valid) library_played_heard(p->lib, r->id, r->early, now_s(), r->heard_ms);
 }
 
 static void record(player_t *p, int skipped_by_user)

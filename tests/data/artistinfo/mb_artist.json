@@ -1,0 +1,98 @@
+{
+ "id": "11111111-2222-4333-8444-555555555555",
+ "name": "Farol Quartet",
+ "sort-name": "Farol Quartet",
+ "type": "Group",
+ "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+ "disambiguation": "jazz quartet\tfrom Lisbon",
+ "country": "PT",
+ "gender": null,
+ "ipis": [],
+ "isnis": [],
+ "area": {
+  "id": "781b0c54-3d54-362d-a941-8a617def4992",
+  "name": "Portugal",
+  "sort-name": "Portugal",
+  "iso-3166-1-codes": [
+   "PT"
+  ]
+ },
+ "begin-area": {
+  "id": "9aee8c6f-1e5b-4a0b-8d0f-0d2f0f0f0f0f",
+  "name": "Lisbon",
+  "sort-name": "Lisbon"
+ },
+ "end-area": null,
+ "life-span": {
+  "begin": "1998-03",
+  "end": null,
+  "ended": false
+ },
+ "genres": [
+  {
+   "name": "fado",
+   "count": 2,
+   "id": "x",
+   "disambiguation": ""
+  },
+  {
+   "name": "jazz",
+   "count": 9,
+   "id": "y",
+   "disambiguation": ""
+  },
+  {
+   "name": "bossa nova",
+   "count": 1,
+   "id": "z",
+   "disambiguation": ""
+  },
+  {
+   "name": "post-bop",
+   "count": 4,
+   "id": "v",
+   "disambiguation": ""
+  },
+  {
+   "name": "cool jazz",
+   "count": 4,
+   "id": "u",
+   "disambiguation": ""
+  }
+ ],
+ "relations": [
+  {
+   "type": "official homepage",
+   "direction": "forward",
+   "url": {
+    "id": "u1",
+    "resource": "https://farolquartet.example/"
+   }
+  },
+  {
+   "type": "discogs",
+   "direction": "forward",
+   "url": {
+    "id": "u2",
+    "resource": "https://www.discogs.com/artist/0000000"
+   }
+  },
+  {
+   "type": "wikidata",
+   "direction": "forward",
+   "ended": false,
+   "url": {
+    "id": "u3",
+    "resource": "https://www.wikidata.org/wiki/Q999999901"
+   }
+  },
+  {
+   "type": "image",
+   "direction": "forward",
+   "url": {
+    "id": "u4",
+    "resource": "https://commons.wikimedia.org/wiki/File:Farol_Quartet_2019.jpg"
+   }
+  }
+ ]
+}

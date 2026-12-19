@@ -102,6 +102,12 @@ add_executable(make-bitperfect tools/bitperfect/make_signals.c)
 target_link_libraries(make-bitperfect PRIVATE PkgConfig::PLAYER_DEPS)
 target_compile_options(make-bitperfect PRIVATE ${FATHOM_WARNINGS})
 
+# fatcheck: the quick card walk (app/library/fatwalk.c, exfatwalk.c) listed beside the kernel's
+# own, here for card images; the H2's is device/CMakeLists.txt's fathom-fatcheck (tools/fatcheck)
+add_executable(fatcheck tools/fatcheck/fatcheck.c)
+target_link_libraries(fatcheck PRIVATE fathom_player)
+target_compile_options(fatcheck PRIVATE ${FATHOM_WARNINGS})
+
 add_executable(theme-check tools/theme-check/main.c)
 target_link_libraries(theme-check PRIVATE fathom_core)
 target_compile_options(theme-check PRIVATE ${FATHOM_WARNINGS})
@@ -156,6 +162,16 @@ if(FFMPEG_FOUND)
 endif()
 fathom_test(podsync LIBS fathom_player INCLUDES tests CWD)
 fathom_test(coverfind LIBS fathom_player INCLUDES tests CWD)
+fathom_test(artistinfo LIBS fathom_player INCLUDES tests CWD)
+# An artist looked up from the computer as the player does (tools/artistinfo/aitry.c), by hand: it asks
+# the real services, so it's no test and isn't built unless asked for (cmake --build build --target aitry).
+add_executable(aitry EXCLUDE_FROM_ALL tools/artistinfo/aitry.c)
+target_link_libraries(aitry PRIVATE fathom_player)
+target_compile_options(aitry PRIVATE ${FATHOM_WARNINGS})
+# The same for an album's cover (tools/coverfind/cftry.c): Apple, then MusicBrainz, asked for real, by hand
+add_executable(cftry EXCLUDE_FROM_ALL tools/coverfind/cftry.c)
+target_link_libraries(cftry PRIVATE fathom_player)
+target_compile_options(cftry PRIVATE ${FATHOM_WARNINGS})
 fathom_test(crossfeed LIBS fathom_player INCLUDES tests CWD)
 # Stereo width: the arithmetic, and through the engine
 fathom_test(width LIBS fathom_player INCLUDES tests CWD)
@@ -190,6 +206,7 @@ fathom_test(engine LIBS fathom_player)
 fathom_test(out_bt LIBS fathom_player pthread)
 fathom_test(groups LIBS fathom_player)
 fathom_test(search LIBS fathom_player pthread)
+fathom_test(scrobble LIBS fathom_player pthread)
 fathom_test(scan LIBS fathom_player pthread)
 fathom_test(reader LIBS fathom_player pthread CWD)
 fathom_test(tags LIBS fathom_player)
@@ -204,6 +221,9 @@ fathom_test(cue LIBS fathom_player)
 fathom_test(lyrics LIBS fathom_player pthread INCLUDES tests)
 # The FAT32 reader of the quick check (app/library/fatwalk.c) on card images made by the test
 fathom_test(fatwalk LIBS fathom_player INCLUDES tests)
+# The same for a card formatted exFAT (app/library/exfatwalk.c), on card images made by macOS
+# (tests/data/exfat-walk, from tools/exfat/make-walk-test-images.sh) and ones damaged by the test
+fathom_test(exfatwalk LIBS fathom_player INCLUDES tests CWD)
 fathom_test(works LIBS fathom_player)
 fathom_test(streamlist LIBS fathom_player)
 fathom_test(dsd LIBS fathom_player)
@@ -225,8 +245,22 @@ if(JPEG_FOUND)
 endif()
 # h2boot's fallback to the previous kernel: its own code, on a folder for a card
 fathom_test(bootpick SOURCES bootloader/fathom/bootpick.c DEFS BOOTPICK_HOST)
+# The archive h2boot hands its files to Linux in, on a card it only reads (exFAT)
+fathom_test(bootcpio SOURCES bootloader/fathom/bootcpio.c INCLUDES bootloader/fathom)
 fathom_test(bootlight SOURCES bootloader/fathom/bootlight.c DEFS BOOTLIGHT_HOST INCLUDES bootloader/fathom)
-fathom_test(cardfs SOURCES bootloader/fathom/cardfs.c DEFS CARDFS_HOST INCLUDES bootloader/fathom)
+# A newer h2boot installing itself from the card (bootinstall.c): what the card says, the tar,
+# and the flash's reads and writes with each of them failing
+fathom_test(bootinstall SOURCES bootloader/fathom/bootinstall.c INCLUDES bootloader/fathom CWD)
+# ... and both halves of it on one card: the player's (net/update.c, bootup_*) and h2boot's own
+# code for a FAT32 card, with the power going before each change to the card
+fathom_test(bootup SOURCES bootloader/fathom/bootinstall-h2boot.c bootloader/fathom/bootinstall.c bootloader/fathom/bootpick.c
+            DEFS H2BOOT_HOST BOOTPICK_HOST INCLUDES bootloader/fathom tests LIBS fathom_player CWD)
+# h2boot's read-only exFAT reader (bootloader/fathom/exfat.c), on volumes made by macOS
+# (tests/data/exfat-boot, from tools/exfat/make-boot-test-images.sh) and ones damaged by the test
+fathom_test(exfat_boot SOURCES bootloader/fathom/exfat.c INCLUDES bootloader/fathom CWD)
+# h2boot's start of Linux from an exFAT card (exfatboot.c): which kernel, the command line, the
+# firmware handed over in an archive, on a stand-in card, heap, loader and flash
+fathom_test(exfatboot SOURCES bootloader/fathom/exfatboot.c bootloader/fathom/exfat.c bootloader/fathom/bootcount.c bootloader/fathom/bootinstall.c bootloader/fathom/bootcpio.c bootloader/fathom/bootpick.c bootloader/fathom/bootlight.c bootloader/fathom/fwread.c bootloader/fathom/fwcopy.c DEFS H2BOOT_HOST BOOTPICK_HOST BOOTLIGHT_HOST INCLUDES bootloader/fathom tests CWD)
 fathom_test(pcmring SOURCES app/audio/pcmring.c INCLUDES app)
 fathom_test(batlog LIBS fathom_core)
 fathom_test(wifitxt LIBS fathom_core)
@@ -264,6 +298,11 @@ fathom_sh_test(fathom_ntp)
 # The start-up scripts, against a root made for the test: the wait for the card and the
 # boot report (S01bootlog); the USB network and the player's start (S40usbnet, S90fathom)
 fathom_sh_test(bootlog)
+# which of the card's partitions is mounted, FAT32 or exFAT (card.sh's card_mount)
+fathom_sh_test(cardmount)
+# what a bootloader that only read the card leaves for Linux to write (cardboot.sh): an
+# update's way back with a power cut after every step, and the files handed over in memory
+fathom_sh_test(cardboot)
 fathom_sh_test(startup)
 # USB drive mode: the card lent, its end seen (ejected, unplugged), the card back
 fathom_sh_test(fathom_usbdisk)

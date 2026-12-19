@@ -13,6 +13,7 @@ printf '#!/bin/sh\n[ "$1" = -s ] && shift 2\nshift\nexec "$@"\n' > $T/bin/timeou
 # (nothing of the machine it runs on is touched: every path of the H2's becomes one in $T)
 sed -e "s#^BT=.*#BT=$T/bt#" -e "s#^RUN=.*#RUN=$T/run#" -e "s#/mnt/sd/fathom#$T/sd#g" -e "s#/var/lib#$T/varlib#g" \
     -e "s#/var/run/dbus#$T/dbus#g" -e "s#>> /tmp/#>> $T/log/#g" -e "s#/etc/fathom#$T/etc#g" -e "s#^HCI=.*#HCI=$T/hci0-bt#" \
+    -e "s#^BTLOG=.*#BTLOG=$T/log/bluetoothd.log#" \
     $SRC/usr/sbin/fathom-bt > $T/fathom-bt
 chmod +x $T/fathom-bt
 # Known devices: headphones (paired, connected), a speaker found by the scan, a phone
@@ -45,7 +46,20 @@ pair)   # (st/pair-fails: refused; st/pair-slow: after a second; else the new pa
     [ -f $T/st/pair-slow ] && sleep 1
     if [ -f $T/st/pair-fails ]; then echo "Failed to pair: org.bluez.Error.AuthenticationFailed"
     else mkdir -p $T/varlib/bluetooth/ctl/new; echo key > $T/varlib/bluetooth/ctl/new/info; echo "Pairing successful"; fi ;;
-connect) echo "Connection successful" ;;
+connect)   # (st/connect: how it ends. None: connected. "reply": the headphones hold no key, and BlueZ's reply names
+           # it. "log": the same, only its log has it, as the H2's does. "off": nobody there. "other": other
+           # headphones' missing key in the log meanwhile.)
+    L=$T/log/bluetoothd.log
+    case "\$(cat $T/st/connect 2>/dev/null)" in
+    reply) echo "Failed to connect: org.bluez.Error.Failed br-connection-key-missing" ;;
+    log)   echo "bluetoothd[1]: profiles/audio/avdtp.c:avdtp_connect_cb() connect to \$2: No error information (50)" >> \$L
+           echo "Failed to connect: org.bluez.Error.Failed br-connection-unknown" ;;
+    off)   echo "bluetoothd[1]: profiles/audio/avdtp.c:avdtp_connect_cb() connect to \$2: Host is down (147)" >> \$L
+           echo "Failed to connect: org.bluez.Error.Failed br-connection-page-timeout" ;;
+    other) echo "bluetoothd[1]: profiles/audio/avdtp.c:avdtp_connect_cb() connect to AA:00:00:00:00:09: No error information (50)" >> \$L
+           echo "Failed to connect: org.bluez.Error.Failed br-connection-unknown" ;;
+    *)     echo "Connection successful" ;;
+    esac ;;
 "")     # interactive, fed on its input: prompts, echo, carriage returns, colours, news
     printf 'Agent registered\r\n[\033[0;94mbluetooth\033[0m]# '
     printf '[\001\033[0;93m\002NEW\001\033[0m\002] Device AA:00:00:00:00:02 Kitchen speaker\r\n'
@@ -68,6 +82,26 @@ check "paired: one list, one batch, one device asked on its own" '[ $calls = 3 ]
 out=$($T/fathom-bt scan 1)
 check "scan: every audio device, paired flags, no icon: audio" '[ "$out" = "$(printf "AA:00:00:00:00:01|Anna’s AirPods|audio-headphones|1\nAA:00:00:00:00:02|Kitchen speaker|audio|0\nAA:00:00:00:00:04|Buds | Pro|audio-headset|1")" ]'
 check "scan: the scan, the list, the batch and the one left out" '[ $(wc -l < $T/calls) = 4 ]'
+
+# connect: headphones that have forgotten this player are told apart from every other failure (exit 4)
+mkdir -p $T/st $T/log; rm -f $T/log/bluetoothd.log
+H=AA:00:00:00:00:01
+$T/fathom-bt connect $H 2>/dev/null; rc=$?
+check "connect: connected: exit 0 (and no log yet is no trouble)" '[ $rc = 0 ]'
+echo off > $T/st/connect; $T/fathom-bt connect $H 2>/dev/null; rc=$?
+check "connect: nobody there: exit 1" '[ $rc = 1 ]'
+echo reply > $T/st/connect; $T/fathom-bt connect $H 2> $T/st/err; rc=$?
+check "connect: no key in the headphones, BlueZ's reply says so: exit 4, and said" '[ $rc = 4 ] && grep -q "forgotten this player" $T/st/err'
+rm -f $T/log/bluetoothd.log
+echo log > $T/st/connect; $T/fathom-bt connect $H 2>/dev/null; rc=$?
+check "connect: no key, only bluetoothd's log has it (error 50, as on the H2): exit 4" '[ $rc = 4 ]'
+echo off > $T/st/connect; $T/fathom-bt connect $H 2>/dev/null; rc=$?
+check "connect: an earlier try's line in the log isn't this try's: exit 1" '[ $rc = 1 ] && grep -q "$H: No error information (50)" $T/log/bluetoothd.log'
+echo other > $T/st/connect; $T/fathom-bt connect $H 2>/dev/null; rc=$?
+check "connect: other headphones' missing key isn't these headphones': exit 1" '[ $rc = 1 ]'
+echo log > $T/st/connect; $T/fathom-bt connect aa:00:00:00:00:01 2>/dev/null; rc=$?
+check "connect: the address in small letters: found in the log all the same" '[ $rc = 4 ]'
+rm -f $T/st/connect
 
 kill $(cat $T/run/bluetoothd.pid) 2>/dev/null; rm -f $T/run/bluetoothd.pid
 
@@ -290,6 +324,8 @@ rm -rf $T/varlib; go; : > $T/st/pair-fails
 $T/fathom-bt pair AA:00:00:00:00:02 2>/dev/null; rc=$?
 check "...a pairing that fails changes nothing" '[ $rc = 1 ] && [ -e $M ] && cmp -s $S $T/st/g1 && cmp -s $S.bak $T/st/g2'
 rm -f $T/st/pair-fails
+echo log > $T/st/connect; $T/fathom-bt pair AA:00:00:00:00:02 2>/dev/null; rc=$?; rm -f $T/st/connect
+check "...a pairing whose connection finds no key in the headphones: exit 4" '[ $rc = 4 ]'
 $T/fathom-bt pair AA:00:00:00:00:02 2>/dev/null; rc=$?
 check "...a pairing made: started over on purpose: saved, the mark gone" '[ $rc = 0 ] && [ ! -e $M ] && tar -tf $S 2>/dev/null | grep -q "ctl/new/info"'
 end

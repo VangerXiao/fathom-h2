@@ -18,6 +18,12 @@ int  sh_run(const char *cmd, char *out, size_t cap);
  * left its worker "Starting" for good, and Bluetooth couldn't be turned off. */
 #define SH_RUN_SECS 150
 int  sh_run_for(const char *cmd, char *out, size_t cap, int secs);
+/* The same, and given up as soon as stop() says so (looked at ten times a
+ * second; what the command started is killed with it, as at the deadline):
+ * SH_STOPPED. For a command whose work is no longer wanted (Bluetooth turned
+ * off while it starts): the caller puts right what half a run left. */
+#define SH_STOPPED 125
+int  sh_run_until(const char *cmd, char *out, size_t cap, int secs, int (*stop)(void));
 /* A worker's timed wait that the clock being set can't stretch: the H2 starts
  * in 1970 and NTP sets the clock seconds after Wi-Fi joins; a clock set ahead
  * by hand and then put right stepped it back, and a wait measured on it then

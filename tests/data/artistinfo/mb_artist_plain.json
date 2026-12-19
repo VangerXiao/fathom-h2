@@ -1,0 +1,33 @@
+{
+ "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+ "name": "Farol Quartet",
+ "sort-name": "Farol Quartet",
+ "type": "Group",
+ "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+ "disambiguation": "choro group from Recife",
+ "country": "PT",
+ "gender": null,
+ "ipis": [],
+ "isnis": [],
+ "area": {
+  "name": "Brazil"
+ },
+ "begin-area": null,
+ "end-area": null,
+ "life-span": {
+  "begin": "2011",
+  "end": "2019-06-01",
+  "ended": true
+ },
+ "genres": [],
+ "relations": [
+  {
+   "type": "official homepage",
+   "direction": "forward",
+   "url": {
+    "id": "u1",
+    "resource": "https://farolquartet.example/"
+   }
+  }
+ ]
+}

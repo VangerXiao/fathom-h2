@@ -1,0 +1,162 @@
+From: Fathom <fathom@localhost>
+Subject: [PATCH] x1000: the menu's Install and Restore read the flash back
+
+Rockbox's installer wrote the bootloader's region once and never looked:
+a Restore on the owner's H2 (2026-12-18) said "NAND write error (7)"
+and left the bootloader half written, put right only because Install
+was run again before the player was turned off. Install and Restore now
+write as the bootloader's own update does (bootloader/fathom,
+bi_write_region through fathom_flash_write_checked): written, read back
+and compared, up to three times, and if it never reads back right, what
+the flash held before is written back the same way ("Couldn't write:
+nothing changed"). Only if that fails too is it "NAND write error", now
+with "Keep the player on: Install again".
+---
+--- a/bootloader/x1000/install.c
++++ b/bootloader/x1000/install.c
+@@ -102,6 +102,12 @@
+         snprintf(detail, sizeof(detail), "page %lu: err %d, status %02x",
+                  (unsigned long)nand_read_err.page, nand_read_err.rc,
+                  nand_read_err.status & 0xff);
++#if defined(EROS_QN)
++    /* Fathom: written three times, read back wrong each time, and what was
++     * there couldn't be put back: the bootloader in the flash may not start */
++    else if(rc == IERR_NAND_WRITE)
++        snprintf(detail, sizeof(detail), "Keep the player on: Install again");
++#endif
+     else if(nand_read_retries)
+         snprintf(detail, sizeof(detail), "%u re-reads, %u resets (busy %02x, %u ms)",
+                  nand_read_retries, nand_read_resets,
+--- a/firmware/target/mips/ingenic/installer-ingenic.c
++++ b/firmware/target/mips/ingenic/installer-ingenic.c
+@@ -29,6 +29,12 @@
+ #include <stddef.h>
+ 
+ #if defined(EROS_QN)
++/* Fathom: Install and Restore write the flash as the bootloader's own update
++ * does (bootloader/fathom/bootinstall.c): read back and tried again, and if
++ * it never reads back right, what was there written back. Rockbox wrote once
++ * and didn't look: one failed write left the bootloader half there. */
++extern int fathom_flash_write_checked(void* ndrv, uint32_t off, uint32_t len, const void* img, const void* old);
++
+ /* Fathom: the file read through installer_source, for microtar */
+ const struct installer_source* installer_source;
+ 
+@@ -157,6 +163,9 @@
+     size_t buf_len; /* sizeof the buffer */
+ 
+     uint8_t* img_buf;
++#if defined(EROS_QN)
++    uint8_t* old_buf; /* Fathom: what the flash held, to put back */
++#endif
+     size_t img_off; /* image address in flash */
+     size_t img_len; /* image length in flash = size of the buffer */
+ 
+@@ -172,6 +181,9 @@
+     u->buf_hnd = -1;
+     u->buf_len = 0;
+     u->img_buf = NULL;
++#if defined(EROS_QN)
++    u->old_buf = NULL;
++#endif
+     u->img_off = 0;
+     u->img_len = 0;
+     u->tar = NULL;
+@@ -192,6 +204,9 @@
+ 
+     /* buf_len is a bit oversized here, but it's not really important */
+     u->buf_len = u->img_len + sizeof(mtar_t) + 2*CACHEALIGN_SIZE;
++#if defined(EROS_QN)
++    u->buf_len += u->img_len + CACHEALIGN_SIZE;
++#endif
+     u->buf_hnd = core_alloc_ex(u->buf_len, &buflib_ops_locked);
+     if(u->buf_hnd < 0) {
+         rc = IERR_OUT_OF_MEMORY;
+@@ -206,6 +221,12 @@
+     u->img_buf = buffer;
+     buffer += u->img_len;
+     buf_len -= u->img_len;
++#if defined(EROS_QN)
++    CACHEALIGN_BUFFER(buffer, buf_len);
++    u->old_buf = buffer;
++    buffer += u->img_len;
++    buf_len -= u->img_len;
++#endif
+ 
+     CACHEALIGN_BUFFER(buffer, buf_len);
+     u->tar = (mtar_t*)buffer;
+@@ -243,6 +264,9 @@
+         rc = IERR_NAND_READ;
+         goto error;
+     }
++#if defined(EROS_QN)
++    memcpy(u.old_buf, u.img_buf, u.img_len);
++#endif
+ 
+     /* get the tarball */
+ #if defined(EROS_QN)
+@@ -270,11 +294,19 @@
+     }
+ 
+     /* write back the patched image */
++#if defined(EROS_QN)
++    rc = fathom_flash_write_checked(u.ndrv, u.img_off, u.img_len, u.img_buf, u.old_buf);
++    if(rc != 0) {
++        rc = rc > 0 ? IERR_NAND_WRITE_UNDONE : IERR_NAND_WRITE;
++        goto error;
++    }
++#else
+     rc = nand_write_bytes(u.ndrv, u.img_off, u.img_len, u.img_buf);
+     if(rc != NAND_SUCCESS) {
+         rc = IERR_NAND_WRITE;
+         goto error;
+     }
++#endif
+ 
+     rc = IERR_SUCCESS;
+ 
+@@ -373,11 +405,22 @@
+     }
+ 
+     /* write image */
++#if defined(EROS_QN)
++    /* (what the flash holds now, to put back if the backup won't go in:
++     * nothing, if it can't be read) */
++    const void* old = nand_read_bytes(u.ndrv, u.img_off, u.img_len, u.old_buf) == NAND_SUCCESS ? u.old_buf : NULL;
++    rc = fathom_flash_write_checked(u.ndrv, u.img_off, u.img_len, u.img_buf, old);
++    if(rc != 0) {
++        rc = rc > 0 ? IERR_NAND_WRITE_UNDONE : IERR_NAND_WRITE;
++        goto error;
++    }
++#else
+     rc = nand_write_bytes(u.ndrv, u.img_off, u.img_len, u.img_buf);
+     if(rc != NAND_SUCCESS) {
+         rc = IERR_NAND_WRITE;
+         goto error;
+     }
++#endif
+ 
+     rc = IERR_SUCCESS;
+ 
+@@ -400,6 +443,9 @@
+     case IERR_NAND_READ:        return "NAND read error";
+     case IERR_NAND_WRITE:       return "NAND write error";
+     case IERR_CORRUPTED_BACKUP: return "Backup is corrupt";
++#if defined(EROS_QN)
++    case IERR_NAND_WRITE_UNDONE: return "Couldn't write: nothing changed";
++#endif
+     default:                    return "Unknown error!?";
+     }
+ }
+--- a/firmware/target/mips/ingenic/installer-ingenic.h
++++ b/firmware/target/mips/ingenic/installer-ingenic.h
+@@ -47,6 +47,9 @@
+     IERR_NAND_READ,
+     IERR_NAND_WRITE,
+     IERR_CORRUPTED_BACKUP,
++#if defined(EROS_QN)
++    IERR_NAND_WRITE_UNDONE,     /* Fathom: not written, and what was there is back */
++#endif
+ };
+ 
+ extern int install_bootloader(const char* filename);

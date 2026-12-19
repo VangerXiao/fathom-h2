@@ -19,12 +19,18 @@ typedef int (*fatwalk_cb)(const char *path, int64_t mtime, int64_t size, void *c
 
 /* Walk `dev` (e.g. /dev/mmcblk0p1, mounted at `mount`) from the folder
  * `mount`/`rel` (e.g. "Music"; "" for the root). 0 on success, -1 if the
- * device isn't FAT32 or can't be read. */
+ * device isn't FAT32 or can't be read.
+ * A card formatted exFAT (its boot sector says which) is walked too, by
+ * exfatwalk.h, with the same callback and the same meaning: this is the one
+ * call for either. There -1 is also the answer to anything on the card that
+ * the kernel might show otherwise than a direct reading would. */
 int fatwalk(const char *dev, const char *mount, const char *rel, fatwalk_cb cb, void *ctx);
 
 /* tools (fathom-fatcheck --dangling): called for every file before cb, with
  * the entry's first cluster, what the FAT holds for it (0: free; 0xFFFFFFFF:
- * no such cluster) and its size. NULL: none. Not for concurrent walks. */
+ * no such cluster) and its size. NULL: none. Not for concurrent walks.
+ * FAT32 only: never called on an exFAT card (whose files may be past 4 GB,
+ * and whose FAT says nothing of a file kept in one piece). */
 typedef void (*fatwalk_entry_fn)(const char *path, uint32_t start, uint32_t fat, uint32_t size, void *ctx);
 void fatwalk_set_entry_hook(fatwalk_entry_fn fn, void *ctx);
 

@@ -1,0 +1,28 @@
+{
+ "query": {
+  "pages": [
+   {
+    "ns": 6,
+    "title": "File:Farol Quartet 2019.jpg",
+    "missing": true,
+    "known": true,
+    "imagerepository": "shared",
+    "imageinfo": [
+     {
+      "extmetadata": {
+       "Artist": {
+        "value": "<a rel=\"nofollow\" class=\"external text\" href=\"https://photos.example/people/ines\">Inês  Tavares</a> from Lisbon &amp; Porto",
+        "source": "commons-desc-page"
+       },
+       "LicenseShortName": {
+        "value": "CC BY-SA 2.0",
+        "source": "commons-desc-page",
+        "hidden": ""
+       }
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

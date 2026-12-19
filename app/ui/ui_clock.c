@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Additional terms under GPLv3 section 7: see LICENSE. */
-/* About > Clock: the date, time and time zone set by hand on a screen of their own, and the zone asked once. */
+/* About > Clock: the date, time and time zone set by hand on a screen of their own, and the zone asked once (then the time). */
 #include "ui/ui_internal.h"
 
 /* ---- About > Clock, set by hand: Date and time, on a screen of its own ----
@@ -248,7 +248,24 @@ int clock_key(ui_key_t k)
         break;
     }
     case UI_KEY_OK:
-        if (CK.asking) { clock_leave(); return 1; }   /* (asked: the zone kept, and done) */
+        if (CK.asking) {
+            /* the zone kept; then the date and time, unless the network
+             * has set the clock since the start: a fresh install's clock is
+             * whatever the H2 kept (HiBy's firmware may have kept local
+             * time, or none), and nothing else leads to it (the owner's
+             * report, 2026-12-19). The same screen, the hour chosen (the
+             * year while the clock isn't set at all); Back when done. */
+            if (netclock_confirmed()) { clock_leave(); return 1; }
+            if (CK.zone != CK.zone0) {
+                settings_set("clock.tz", TZ_ZONES[CK.zone].name);
+                settings_save();
+                CK.zone0 = CK.zone;
+            }
+            CK.asking = CK.editing = 0;
+            CK.cur = netclock_unset() ? DT_YEAR : DT_HOUR;
+            lv_label_set_text(CK.title, tr("Date and time"));
+            break;
+        }
         CK.editing = !CK.editing;
         break;
     case UI_KEY_BACK:
@@ -267,6 +284,9 @@ int clock_key(ui_key_t k)
     clock_update();
     return 1;
 }
+
+int ui_test_clock_screen(void) { return !S.clk_ov ? 0 : CK.asking ? 2 : 1; }
+int ui_test_clock_cur(void) { return CK.cur; }
 
 /* The time zone, asked once: pending until nothing else is over the screen */
 static int g_tz_ask;

@@ -83,9 +83,10 @@ static const char *const CTX_LABEL[] = {
     "Mark as not played", "Chapters", "Speed", "Find cover", "Remove cover", "Find another cover",
     "Shuffle", "Lyrics", "Favourites",
     "Shuffle songs", "Shuffle albums", "Shuffle all songs", "Shuffle all albums", "Hide from Home",
-    "Edit home screen",
+    "Edit home screen", "Artist info", "Album info", "Look up again", "Not the right artist",
+    "Sign in again", "Sign out",
 };
-_Static_assert(sizeof CTX_LABEL / sizeof CTX_LABEL[0] == CTX_HOME_EDIT + 1, "a label for each menu action");
+_Static_assert(sizeof CTX_LABEL / sizeof CTX_LABEL[0] == CTX_SCROB_SIGN_OUT + 1, "a label for each menu action");
 
 /* An action's name in the menu: on a whole kind of favourites (Menu on Home >
  * Favourites' rows), "Play all", "Shuffle all"... */
@@ -103,6 +104,11 @@ static const char *ctx_label(ctx_action_t a)
         case CTX_ADD_PLAYLIST: return "Add all to playlist";
         default: break;
         }
+    if (a == CTX_AI_NOT_THIS) {                    /* (Album info's menu) */
+        int album = 0;
+        artist_info_menu(&album);
+        if (album) return "Not the right album";
+    }
     return CTX_LABEL[a];
 }
 
@@ -273,6 +279,12 @@ void uninstall_look(void)
     if (S.hooks.uninstall_state) S.hooks.uninstall_state(&S.uni);
 }
 
+/* About's Update bootloader row: there only while there is one to install */
+static int bootloader_row(void)
+{
+    return S.hooks.bootloader_ready && S.hooks.bootloader_do && S.hooks.bootloader_ready() ? 1 : 0;
+}
+
 int about_row(int i)
 {
     if (i < S.about_n) return AB_INFO;
@@ -283,6 +295,7 @@ int about_row(int i)
         if (i < 2) return i == 0 ? AB_CHECK : AB_AUTO;
         i -= 2;
     }
+    if (bootloader_row() && i-- == 0) return AB_BOOTLOADER;
     if (S.hooks.uninstall_do && i-- == 0) return AB_UNINSTALL;
     return AB_RESET;
 }
@@ -346,6 +359,9 @@ int list_count(const level_t *l)
     case L_HOME_EDIT: return H_N;
     case L_USB_ASK: return 3;
     case L_WIFI_ASK: return 2;
+    case L_BT_ASK: return 2;
+    case L_BL_ASK: return 2;
+    case L_SCROBBLE: return scrobble_count();
     case L_SETTINGS: return (int)(sizeof SETTINGS / sizeof SETTINGS[0]);
     case L_BLUETOOTH: return S.bt_on ? BT_DEV_ROW + S.bt_n : 1;     /* (as last drawn: bt_look) */
     case L_WIFI: return S.wifi_on ? 3 + S.wifi_n : 1;   /* see wifi_row */
@@ -383,7 +399,8 @@ int list_count(const level_t *l)
     }
     case L_ABOUT:
         about_look();
-        return S.about_n + (S.wn_text[0] != 0) + 1 + 2 * (S.hooks.update_do != NULL) + (S.hooks.uninstall_do != NULL) + 1;   /* about_row */
+        return S.about_n + (S.wn_text[0] != 0) + 1 + 2 * (S.hooks.update_do != NULL) + bootloader_row() +
+               (S.hooks.uninstall_do != NULL) + 1;   /* about_row */
     case L_UNINSTALL: uninstall_look(); return uninstall_rows();
     case L_UPDATE:                                 /* (available: the update, what's new in it if that's known, this version) */
         update_look();
@@ -744,6 +761,12 @@ void list_item(const level_t *l, int i, char *main, size_t mn, char *meta, size_
     case L_WIFI_ASK:
         snprintf(main, mn, "%s", i == 0 ? "Turn on Wi-Fi" : "Not now");
         break;
+    case L_BT_ASK:
+        snprintf(main, mn, "%s", tr(i == 0 ? "Forget and pair again" : "Not now"));
+        break;
+    case L_BL_ASK:
+        snprintf(main, mn, "%s", tr(i == 0 ? "Update and restart" : "Not now"));
+        break;
     case L_HOME_EDIT: {
         int h = S.home_order[i];
         /* (Shuffle all albums by a shorter name here, as in Menu: Side B's rows cut
@@ -909,6 +932,7 @@ void list_item(const level_t *l, int i, char *main, size_t mn, char *meta, size_
         break;
     case L_SIGNAL: if (S.hooks.signal_path) S.hooks.signal_path(i, main, mn, meta, tn); break;
     case L_UNREAD: unread_row(i, main, mn); break;
+    case L_SCROBBLE: scrobble_row(i, main, mn, meta, tn); break;
     case L_ABOUT:
         switch (about_row(i)) {
         case AB_RESET: snprintf(main, mn, "Reset all settings"); break;
@@ -918,6 +942,7 @@ void list_item(const level_t *l, int i, char *main, size_t mn, char *meta, size_
             break;
         case AB_TIPS: snprintf(main, mn, "%s", tr("Tips")); break;
         case AB_UNINSTALL: snprintf(main, mn, "Uninstall Fathom"); break;
+        case AB_BOOTLOADER: snprintf(main, mn, "Update bootloader"); break;
         case AB_AUTO:
             snprintf(main, mn, "Check automatically");
             snprintf(meta, tn, "%s", on_off(settings_get_int("update.auto", UI_UPDATE_AUTO_DEFAULT)));
@@ -1176,6 +1201,9 @@ static void geo_set(void)
     lv_obj_set_pos(S.cf, 0, AREA_Y);
     lv_obj_set_size(S.cf, UI_W, AREA_H);
     lv_obj_set_y(S.cf_hint, AREA_H - 30);
+    lv_obj_set_pos(S.ai, 0, AREA_Y);
+    lv_obj_set_size(S.ai, UI_W, AREA_H);
+    lv_obj_set_y(S.ai_hint, AREA_H - 30);
 }
 
 /* The theme's own layout of this screen, else Fathom's: 1 if it is the theme's. (Fathom's own
@@ -1222,7 +1250,7 @@ static layout_screen_t kind_screen(list_kind_t k)
     case L_SHARE: case L_SSH: case L_USB: case L_PLAYBACK: case L_POD_SETTINGS: case L_POWER: case L_LIBRARY: case L_ABOUT:
     case L_SIGNAL: case L_CONTEXT: case L_INFO: case L_PICK_PLAYLIST: case L_SEARCH: case L_RENAME: case L_USB_ASK:
     case L_WIFI_ASK: case L_UPDATE: case L_BATTERY: case L_BAT_SPAN: case L_BAT_HISTORY: case L_UNINSTALL: case L_PACKS:
-    case L_UPD_ASK: case L_UNREAD: case L_DARK_KEYS:
+    case L_UPD_ASK: case L_UNREAD: case L_DARK_KEYS: case L_BT_ASK: case L_BL_ASK: case L_SCROBBLE:
         return LAYOUT_SETTINGS;
     default:
         return LAYOUT_LIST;
@@ -1375,6 +1403,19 @@ static void apply_theme(void)
     style_label(S.cf_meta, S.f->meta, t->album);
     style_label(S.cf_note, S.f->meta, t->info);
     style_label(S.cf_hint, S.f->meta, t->text_muted);
+    /* Artist info */
+    fill(S.ai, t->bg);
+    style_label(S.ai_name, S.f->title, t->text);
+    /* (what is read there, and what it says while it looks: the theme's sub
+     * size, 18 px in Atkinson. The owner, 2026-12-15, on the panel: meta's 15
+     * was too small to read an article in, and so was 16, a row's value) */
+    style_label(S.ai_facts, S.f->sub, t->artist);
+    for (int i = 0; i < AI_PARAS; i++) style_label(S.ai_para[i], S.f->sub, t->text);
+    style_label(S.ai_more, S.f->sub, t->album);
+    style_label(S.ai_credit, VALUE_FONT, t->text_muted);   /* (the small print: a size under, each credit on its line) */
+    style_label(S.ai_status, S.f->title, t->text);
+    style_label(S.ai_note, S.f->sub, t->info);
+    style_label(S.ai_hint, S.f->meta, t->text_muted);
     popups_restyle();                      /* (a toast or the volume's bar up meanwhile: in this theme's fonts) */
     if (S.hooks.theme_applied) S.hooks.theme_applied(t);   /* (the theme before's own pictures and fonts can go) */
     text_w_forget();                       /* (...and the widths measured in them: another font may come where one was) */
@@ -1611,14 +1652,14 @@ int row_opens(const level_t *l, int i)
     case SETTING_PAGES:
         switch (setting_at(l, i)) {
         case ST_THEME: case ST_HOME_SCREEN: case ST_EQ: case ST_BT: case ST_WIFI: case ST_N_UNREAD: case ST_PACKS:
-        case ST_DARK_KEYS: return 1;
+        case ST_DARK_KEYS: case ST_SCROBBLE: return 1;
         case ST_BATTERY: return S.hooks.battery_report != NULL;
         case ST_OUTPUT: return S.hooks.signal_path != NULL;
         default: return 0;
         }
     case L_ABOUT: {
         int r = about_row(i);
-        return r == AB_WHATSNEW || r == AB_TIPS || r == AB_CHECK || r == AB_UNINSTALL ||
+        return r == AB_WHATSNEW || r == AB_TIPS || r == AB_CHECK || r == AB_UNINSTALL || r == AB_BOOTLOADER ||
                (r == AB_INFO && !strcmp(S.about_lbl[i], "Clock") && S.hooks.clock_set != NULL);
     }
     /* Wi-Fi: a network that's new and has a password opens the screen to
@@ -2090,7 +2131,8 @@ void render(render_mode_t mode)
         return;
     }
     int cfv = !S.now_playing_view && S.stack[S.depth - 1].kind == L_COVER_FIND;
-    show(S.list, !S.now_playing_view && !cfv);
+    int aiv = !S.now_playing_view && S.stack[S.depth - 1].kind == L_ARTIST_INFO;
+    show(S.list, !S.now_playing_view && !cfv && !aiv);
     show(S.np, S.now_playing_view);
     hdr_art_refresh();
     /* Now Playing put away without a key (the cable's question over it): its lines
@@ -2098,11 +2140,14 @@ void render(render_mode_t mode)
      * times a second, nothing drawn, till their passes ended) */
     if (np_changed && !S.now_playing_view) lay_marquee(&S.np_view, 0);
     show(S.cf, cfv);
+    show(S.ai, aiv);
     hdr_place();
     render_header_status();
     if (th0) g_render_head_us = (long)clock_us() - th0;
     if (cfv) {
         render_cf();
+    } else if (aiv) {
+        render_ai();
     } else if (S.now_playing_view) {
         if (g_flow) flow_free();    /* (a cover flow under it: its pictures given back meanwhile, read again when it shows) */
         render_np();
@@ -2261,6 +2306,20 @@ int net_or_ask(int then, const char *need)
     return 0;
 }
 
+/* The network for a screen that waits for it itself (then: WT_AI, WT_CF):
+ * 1 it's there; 2 Wi-Fi is on its way (joining, or just turned on:
+ * on_its_way): the screen opens and waits; 0 Wi-Fi is off and asked for (the
+ * screen opens at "Turn on"), or there's none to have, which is said. */
+int net_or_wait(int then, const char *need, int on_its_way)
+{
+    char why[96] = "";
+    if (!S.hooks.radio_ready || S.hooks.radio_ready(why, sizeof why) == 0) return 1;
+    if (on_its_way) return 2;
+    int r = wifi_ask_if_off(then);
+    if (!r) ui_toast(why[0] ? why : need, 2500);
+    return r == 2 ? 2 : 0;
+}
+
 /* The same for the Lyrics screen (ui_lyrics.c), which has just put itself
  * away: the question, if one is asked, is drawn where it was opened from. */
 int ui_net_or_ask(const char *need)
@@ -2284,6 +2343,7 @@ void pop_level(int stay)
     if (l->kind == L_POD_SHOW) { S.pod_ci = -1; S.pod_cur[0] = '\0'; S.pod_ne = 0; }
     if (l->kind == L_PODCASTS) pod_free();
     if (l->kind == L_COVER_FIND) { cf_find_close(); cf_px_free(); }   /* (however it is closed: its search ends) */
+    if (l->kind == L_ARTIST_INFO) artist_info_free();                 /* (its lookup too, and its picture given back) */
     if (S.moving && l->kind == L_PLAYLIST_TRACKS) library_playlist_save(S.lib);   /* (a song moved: its file) */
     library_list_free(&l->items);
     S.depth--;
@@ -2342,7 +2402,10 @@ static void wifi_then_arm(int what)
  * for when it connects, as after "Turn on", and Wi-Fi is told to look for a
  * network now (2): what was pressed isn't thrown away. With nothing to do
  * then, from Now Playing (wifi_then_run does nothing there), or with no Wi-Fi
- * at all, the caller says why as before (0). */
+ * at all, the caller says why as before (0). WT_AI and WT_CF (Artist info,
+ * Album info, Find cover) aren't kept here: their screens open at once and
+ * wait for Wi-Fi themselves (net_or_wait), so not connected yet is only
+ * told (2), and "Turn on" opens them. */
 int wifi_ask_if_off(int then)
 {
     if (!S.hooks.wifi_state || !S.hooks.wifi_do) return 0;
@@ -2352,8 +2415,10 @@ int wifi_ask_if_off(int then)
         char why[96];
         if (then == WT_NONE || S.now_playing_view || st.state == UI_WIFI_CONNECTED || !strcmp(busy, "Stopping")) return 0;
         if (S.hooks.radio_ready && S.hooks.radio_ready(why, sizeof why) == 0) return 0;   /* (usable as it is: a proxy) */
-        wifi_then_arm(then);                       /* (then is not WT_NONE here: armed) */
+        int waits = then == WT_AI || then == WT_CF;   /* (its screen waits for Wi-Fi itself) */
+        if (!waits) wifi_then_arm(then);           /* (then is not WT_NONE here: armed) */
         if (S.hooks.wifi_wake) S.hooks.wifi_wake();
+        if (waits) return 2;
         if (then != WT_RDIR) ui_toast("Waiting for Wi-Fi", 2500);   /* (the directory's lists say it on a line) */
         return 2;
     }
@@ -2395,7 +2460,8 @@ static void wifi_then_run(int connected)
         }
         return;
     }
-    if (S.now_playing_view || S.depth != S.wifi_then.depth || l->kind != S.wifi_then.kind) return;   /* moved on */
+    if (S.depth != S.wifi_then.depth || l->kind != S.wifi_then.kind) return;   /* moved on */
+    if (S.now_playing_view) return;
     if (S.wifi_then.what == WT_RDIR) rd_ask(S.wifi_then.q_null ? NULL : &S.wifi_then.q);
     else if (S.wifi_then.what == WT_POD_SEARCH) pod_search_run();
     else if (S.wifi_then.what == WT_OK && l->sel == S.wifi_then.sel) open_selected();
@@ -2411,6 +2477,29 @@ void ui_usb_prompt(void)
     uninstall_overlay_close();   /* (Uninstall's screen is over everything: the question would be under it, and its Back took the question) */
     push_from_here(L_USB_ASK, "Connected to a computer", 0, 1);
     render(R_ANIMATE);
+}
+
+void ui_bt_forgotten(const char *addr, const char *name)
+{
+    if (!addr || !addr[0] || !S.hooks.bt_do) return;
+    for (int d = 1; d < S.depth; d++)             /* (asked already: not a second one) */
+        if (S.stack[d].kind == L_BT_ASK) return;
+    snprintf(S.bt_ask, sizeof S.bt_ask, "%s", addr);
+    snprintf(S.bt_ask_name, sizeof S.bt_ask_name, "%s", name ? name : "");
+    if (S.stack[S.depth - 1].kind == L_CONTEXT) pop_level(1);
+    if (S.depth >= (int)(sizeof S.stack / sizeof S.stack[0])) pop_level(1);   /* (every level in use: the top one makes way) */
+    uninstall_overlay_close();                    /* (over everything: the question would be under it) */
+    if (!push_from_here(L_BT_ASK, "Pair headphones again?", 0, 1)) return;
+    render(R_ANIMATE);
+    /* why it's asked, and which headphones, where a row's help goes: until a key is pressed, or 7 s
+     * ("forgot": a name may be one thing or two, "Buds") */
+    char why[200];
+    if (S.bt_ask_name[0] && strlen(S.bt_ask_name) <= 28)
+        tr_fill(why, sizeof why, "%s forgot this player. To pair again, set the headphones to pairing mode.", S.bt_ask_name, NULL);
+    else
+        snprintf(why, sizeof why, "%s", tr("The headphones forgot this player. To pair again, set them to pairing mode."));
+    toast_show(why, 7000, S.f->sub);
+    S.help_shown = 1;
 }
 
 void ui_usb_prompt_close(void)
@@ -2634,11 +2723,34 @@ static void open_selected(void)
     case L_CREDIT_ALBUMS:   /* their songs on this album */
         if (id >= 0 && library_album_name(S.lib, id, name, sizeof name) == 0) push_tracks_on(L_CREDIT_TRACKS, name, l->parent, id);
         break;
+    case L_BT_ASK: {
+        int yes = l->sel == 0;
+        pop();
+        if (!yes || !S.hooks.bt_do) break;
+        S.hooks.bt_do(UI_BT_REPAIR, S.bt_ask);
+        /* Bluetooth's page: what it's doing shows there, and the headphones when they're found */
+        if (S.now_playing_view || S.stack[S.depth - 1].kind != L_BLUETOOTH) push_from_here(L_BLUETOOTH, "Bluetooth", 0, 1);
+        break;
+    }
+    case L_BL_ASK: {
+        int yes = l->sel == 0;
+        pop();
+        if (yes && S.hooks.bootloader_do) S.hooks.bootloader_do();
+        break;
+    }
     case L_WIFI_ASK:
         pop();
         if (l->sel == 0 && S.hooks.wifi_do) {
             S.hooks.wifi_do(UI_WIFI_TOGGLE, NULL, NULL);
             settings_set_int("wifi.on", 1);
+            if (S.wifi_then.what == WT_AI) {       /* Artist info, Album info: the page now, which waits for Wi-Fi itself */
+                ai_then_run();
+                break;
+            }
+            if (S.wifi_then.what == WT_CF) {       /* Find cover: the same */
+                cover_then_run();
+                break;
+            }
             wifi_then_arm(S.wifi_then.what);       /* (where it was asked: the level under the question, on top again) */
             ui_toast("Turning on Wi-Fi", 1500);
         }
@@ -2703,7 +2815,9 @@ static void open_selected(void)
             char busy[sizeof S.wifi_busy] = "";
             int on = S.hooks.wifi_state ? S.hooks.wifi_state(busy, sizeof busy, NULL) : S.wifi_on;
             S.hooks.wifi_do(UI_WIFI_TOGGLE, NULL, NULL);   /* (while it says Starting: off) */
-            settings_set_int("wifi.on", !on && strcmp(busy, "Starting"));
+            /* ("Stopping" with Wi-Fi not on: turned off while it started, which it says from that press
+             * on; pressed again it still turns off, as while it said Starting) */
+            settings_set_int("wifi.on", !on && strcmp(busy, "Starting") && strcmp(busy, "Stopping"));
         } else if (row == WR_LINK) {
             if (S.wifi_st.state == UI_WIFI_CONNECTED) {
                 char t[80];
@@ -2749,6 +2863,7 @@ static void open_selected(void)
         share_look();
         render(R_CONTENT);
         break;
+    case L_SCROBBLE: scrobble_ok(l->sel); render(R_CONTENT); break;
     case L_SSH:
         if (!S.hooks.ssh_do) break;
         if (l->sel == 0) {
@@ -2804,6 +2919,11 @@ static void open_selected(void)
             settings_set_int("update.auto", on);
             settings_save();
             if (on) ui_toast("Three times a day, while the player rests on Wi-Fi", 3000);
+        } else if (about_row(l->sel) == AB_BOOTLOADER) {
+            /* asked first, with what it is going to do where a row's help goes: until a key is pressed, or 8 s */
+            if (stack_full() || !push_ui(L_BL_ASK, "Update the bootloader?", 0)) break;
+            toast_show(tr("The player restarts, updates its bootloader and starts again. Keep it on until it has."), 8000, S.f->sub);
+            S.help_shown = 1;
         } else if (about_row(l->sel) == AB_UNINSTALL) {
             if (stack_full()) break;
             uninstall_look();
@@ -2815,8 +2935,14 @@ static void open_selected(void)
             uint32_t now = lv_tick_get();
             if (pressed_again(&S.reset_armed, now)) {
                 int used = settings_get_int("battery.used", 0);   /* (the battery's wear: not a setting) */
+                /* (nor which bootloader was tried or told of: one that failed isn't tried again by itself) */
+                char bl_auto[64], bl_told[64];
+                snprintf(bl_auto, sizeof bl_auto, "%s", settings_get("update.bootloader_auto", ""));
+                snprintf(bl_told, sizeof bl_told, "%s", settings_get("update.bootloader_told", ""));
                 settings_reset();
                 if (used) settings_set_int("battery.used", used);
+                if (bl_auto[0]) settings_set("update.bootloader_auto", bl_auto);
+                if (bl_told[0]) settings_set("update.bootloader_told", bl_told);
                 library_set_album_artists(S.lib, album_artists_on());
                 home_load();
                 S.stack[0].sel = home_index(H_SETTINGS);
@@ -3270,6 +3396,7 @@ static void key_do(ui_key_t k)
     }
     if (S.lyr_ov && lyrics_key(k)) return;
     if (S.uni_ov && uninstall_overlay_key(k)) return;
+    if (scrobble_overlay_key(k)) { render(R_ANIMATE); return; }
     if (S.clk_ov && clock_key(k)) return;
     /* Typing: <Prev> and <Next> move the cursor through what's typed (not the
      * track: a letter wrong at the start no longer means deleting the rest).
@@ -3341,6 +3468,10 @@ static void key_do(ui_key_t k)
     case UI_KEY_BRIGHTER: set_brightness(brightness() + 1); render(R_CONTENT); return;
     case UI_KEY_DIMMER: set_brightness(brightness() - 1); render(R_CONTENT); return;
     default: break;
+    }
+    if (!S.now_playing_view && l->kind == L_ARTIST_INFO && artist_info_key(k)) {   /* Artist info: the wheel scrolls it */
+        render(R_CONTENT);
+        return;
     }
     if (!S.now_playing_view && l->kind == L_COVER_FIND) {   /* Find cover: turn through the matches */
         if (k == UI_KEY_UP || k == UI_KEY_DOWN || k == UI_KEY_OK) {
@@ -3565,9 +3696,9 @@ static void key_do(ui_key_t k)
             if (step > 3) step = 3;
         }
         int sel = l->sel + (k == UI_KEY_DOWN ? step : -step);
-        /* The library's lists go round (display.wrap): a turn past the last row to the first,
-         * and back. Only those Home opens (Albums, Artists, Songs ...), not what they open (an
-         * artist's albums, an album's songs), nor Home, Settings and the menus. Only a step from
+        /* Lists go round (display.wrap): a turn past the last row to the first, and back.
+         * Which lists: wraps (ui_scroll.c): the library's as Home opens them, or, set to All,
+         * those and what they open, Home, Settings, the menus and the Queue. Only a step from
          * the end itself, and only turning slowly: a fast turn (the clicks close together, or
          * the letter showing) stops at the end, and a slow click after it goes on round. */
         if (n > 1 && wraps(l) && S.wheel_streak == 0 && !(S.letter && !lv_obj_has_flag(S.letter, LV_OBJ_FLAG_HIDDEN)) &&
@@ -3605,6 +3736,7 @@ static int tick_do(void)
     int asking = rd_poll();      /* the station directory's answer */
     asking |= pod_poll();        /* ...and the podcast directory's */
     asking |= cf_poll();         /* ...and covers' */
+    asking |= ai_poll();         /* ...and an artist's info */
     if (!S.player) return asking;
     uint32_t seq = player_seq(S.player);
     long t0 = ui_timing() ? (long)clock_us() : 0;
@@ -3678,6 +3810,7 @@ void ui_tick_1s(void)
     list_kind_t k = S.stack[S.depth - 1].kind;
     if ((k == L_BATTERY || k == L_BAT_SPAN || k == L_BAT_HISTORY) && lv_tick_elaps(S.bat_at) >= 60000) battery_load();
     pod_second();
+    ui_scrobble_tick();
     unsigned icons = ricon_seq();          /* a station's icon arrived: Radio's list reads its pictures again */
     if (icons != S.ricon_seq) {
         S.ricon_seq = icons;
@@ -3793,6 +3926,7 @@ void ui_init(lv_obj_t *screen, const theme_t *themes, int n_themes,
 {
     free(S.radio);                                 /* (made again: the simulator starts the UI more than once) */
     free(S.cf_px);
+    free(S.ai_px);
     memset(&S, 0, sizeof S);
     S.lib = lib;
     library_set_album_artists(lib, album_artists_on());
@@ -3803,6 +3937,8 @@ void ui_init(lv_obj_t *screen, const theme_t *themes, int n_themes,
     S.cf_dsc = S.art_dsc;
     S.cf_dsc.data = NULL;                          /* (S.cf_px: made when a picture shows) */
     S.cf_dsc.data_size = (uint32_t)LIB_ART_LARGE * LIB_ART_LARGE * sizeof *S.cf_px;
+    image_dsc(&S.ai_dsc, LV_COLOR_FORMAT_RGB565, UI_W, AI_PIC_H, NULL, (size_t)UI_W * AI_PIC_H * sizeof *S.ai_px);
+    S.ai_drawn = -9;
     S.themes = themes; S.n_themes = n_themes;
     if (n_themes > 0) S.live[0] = themes[0];      /* (in use until ui_set_theme) */
     S.fonts = fonts; S.n_fonts = n_fonts;
@@ -3902,6 +4038,45 @@ void ui_init(lv_obj_t *screen, const theme_t *themes, int n_themes,
     lv_obj_set_width(S.cf_hint, UI_W - 24);
     lv_label_set_long_mode(S.cf_hint, LV_LABEL_LONG_DOT);
     show(S.cf, 0);
+
+    /* Artist info: a window on its body, which is as tall as what it says */
+    S.ai = box(screen, 0, AREA_Y, UI_W, AREA_H);
+    S.ai_body = box(S.ai, 0, 0, UI_W, AREA_H);
+    S.ai_img = picture(S.ai_body);
+    lv_obj_set_pos(S.ai_img, 0, 0);
+    show(S.ai_img, 0);
+    S.ai_name = label(S.ai_body);
+    lv_obj_set_width(S.ai_name, UI_W - 24);
+    S.ai_facts = label(S.ai_body);
+    lv_obj_set_width(S.ai_facts, UI_W - 24);
+    lv_label_set_long_mode(S.ai_facts, LV_LABEL_LONG_WRAP);   /* (two lines in a wide font: Pixel Pastel's) */
+    for (int i = 0; i < AI_PARAS; i++) {
+        S.ai_para[i] = label(S.ai_body);
+        lv_obj_set_width(S.ai_para[i], UI_W - 24);
+        lv_label_set_long_mode(S.ai_para[i], LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_line_space(S.ai_para[i], 3, 0);
+        lv_label_set_text(S.ai_para[i], "");
+    }
+    S.ai_more = label(S.ai_body);
+    lv_obj_set_width(S.ai_more, UI_W - 24);
+    lv_label_set_long_mode(S.ai_more, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(S.ai_more, "");
+    S.ai_credit = label(S.ai_body);
+    lv_obj_set_width(S.ai_credit, UI_W - 24);
+    lv_label_set_long_mode(S.ai_credit, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(S.ai_credit, "");
+    S.ai_status = label(S.ai);
+    lv_obj_set_pos(S.ai_status, 12, 8);
+    lv_obj_set_width(S.ai_status, UI_W - 24);
+    lv_label_set_long_mode(S.ai_status, LV_LABEL_LONG_WRAP);
+    S.ai_note = label(S.ai);
+    lv_obj_set_pos(S.ai_note, 12, 74);
+    lv_obj_set_width(S.ai_note, UI_W - 24);
+    lv_label_set_long_mode(S.ai_note, LV_LABEL_LONG_WRAP);
+    S.ai_hint = label(S.ai);
+    lv_obj_set_pos(S.ai_hint, 12, AREA_H - 30);
+    lv_obj_set_width(S.ai_hint, UI_W - 24);
+    show(S.ai, 0);
 
     S.np = box(screen, 0, AREA_Y, UI_W, AREA_H);
     /* (its parts: made from its layout when the theme is applied, np_build) */

@@ -50,7 +50,8 @@ target_include_directories(fathom-sim PRIVATE ${CMAKE_SOURCE_DIR}/app)
 target_compile_definitions(fathom-sim PRIVATE FATHOM_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets" FATHOM_UI_SHOW)
 target_compile_options(fathom-sim PRIVATE ${FATHOM_WARNINGS})
 
-# make-logo: draws the boot logo (assets/logo.png, and the kernel's copy); run by hand
+# make-logo: draws the boot logo (assets/logo.png, the bootloader's), the player's
+# (assets/logo-hat.png, with a Christmas hat) and the card-out screen (device/card_out.h); run by hand
 find_package(ZLIB)
 if(ZLIB_FOUND)
   add_executable(make-logo ../tools/logo/make_logo.c)

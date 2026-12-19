@@ -1,7 +1,27 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Additional terms under GPLv3 section 7: see LICENSE. */
-/* Find cover: an album's covers found online, its screen and its keys, and Find missing covers. */
+/* Find cover: an album's covers found online, its screen and its keys, and Find missing covers.
+ *
+ * Asked for with Wi-Fi off, or not connected yet: the screen opens all the
+ * same (after "Turn on Wi-Fi", when it was off: WT_CF, cover_then_run),
+ * says it's waiting for Wi-Fi, and looks once it has connected (cf_poll),
+ * as Artist info's. Before, "Turn on Wi-Fi" went back to the list and the
+ * request was dropped; Wi-Fi still joining said "Not connected yet". */
 #include "ui/ui_internal.h"
+
+/* The screen waits for Wi-Fi before it looks (1, since g_wait_at), or has
+ * given that up (2); 0: looking or looked, and cf_find_state says */
+static int g_wait;
+static uint32_t g_wait_at;
+static int g_on_its_way;               /* ("Turn on Wi-Fi" was just chosen: it's waited for, not asked for again) */
+static struct { int64_t album; } g_then;   /* what "Turn on Wi-Fi?" was asked for */
+enum { CF_ST_WAIT = -4, CF_ST_NO_WIFI = -5 };   /* the screen's own states, beside cf_find_state's */
+
+static int page_state(int *n)
+{
+    if (g_wait) { *n = 0; return g_wait == 1 ? CF_ST_WAIT : CF_ST_NO_WIFI; }
+    return cf_find_state(n);
+}
 
 /* Find cover's picture: its pixels made the first time one shows (a
  * LIB_ART_LARGE square), and given back with the screen (pop_level). 0, -1. */
@@ -14,6 +34,7 @@ static int cf_px_make(void)
 
 void cf_px_free(void)
 {
+    g_wait = 0;                                    /* (the screen is going: nothing waits for Wi-Fi) */
     if (!S.cf_px) return;
     lv_image_cache_drop(&S.cf_dsc);
     show(S.cf_img, 0);                             /* (shown again by render_cf with its next picture) */
@@ -57,14 +78,14 @@ const char *ui_test_cf_title(int *fits, int *small)
 /* Find cover: the match shown, its picture (or why there's none), and what OK does */
 void render_cf(void)
 {
-    int n = 0, st = cf_find_state(&n);
+    int n = 0, st = page_state(&n);
     cf_match_t m;
     memset(&m, 0, sizeof m);
     if (S.cf_k >= n) S.cf_k = n ? n - 1 : 0;
     if (st == 1 && n) cf_px_make();
     int pic = st == 1 && n ? cf_find_show(S.cf_k, &m, S.cf_px) : -1;
     if (pic == 1 && !S.cf_px) pic = 0;             /* (no memory for its picture yet: as if on its way) */
-    S.cf_drawn = (st + 2) | (n << 3) | ((pic + 2) << 8) | (S.cf_k << 11);
+    S.cf_drawn = (st + 5) | (n << 3) | ((pic + 2) << 8) | (S.cf_k << 11);
     char meta[32] = "", hint[96], head[136];
     snprintf(head, sizeof head, "\xe2\x80\xb9 %s", S.stack[S.depth - 1].title);   /* "‹ Album" */
     hdr_title(head);
@@ -88,13 +109,24 @@ void render_cf(void)
                     : pic == -2 ? "<Play> tries again" : "No picture"));
         set_text(S.cf_hint, hint);
     } else {
-        const char *status = st == 0 ? tr("Looking\xE2\x80\xA6") : st == -2 ? tr("Couldn't look it up") : tr("Nothing found");
+        const char *status = st == 0 ? tr("Looking\xE2\x80\xA6") : st == -2 || st == CF_ST_NO_WIFI ? tr("Couldn't look it up")
+                           : st == CF_ST_WAIT ? tr("Waiting for Wi-Fi") : tr("Nothing found");
+        /* ("Waiting for Wi-Fi" beside the cover's place: broken at its last space, not at the hyphen,
+         * where the label's width broke it: "Waiting for Wi-" / "Fi") */
+        char waiting[64];
+        if (st == CF_ST_WAIT) {
+            snprintf(waiting, sizeof waiting, "%s", status);
+            char *sp = strrchr(waiting, ' ');
+            if (sp) *sp = '\n';
+            status = waiting;
+        }
         cf_title_font(status, 1);
         set_text(S.cf_title, status);
         set_text(S.cf_artist, "");
         set_text(S.cf_meta, "");
-        set_text(S.cf_note, st == -2 ? tr("No network, or no answer") : "");
-        set_text(S.cf_hint, st == 0 ? "" : tr_keys("<Back>: done"));
+        set_text(S.cf_note, st == -2 ? tr("No network, or no answer") : st == CF_ST_WAIT ? tr("Looked up once it has connected")
+                          : st == CF_ST_NO_WIFI ? tr("Couldn't connect: Settings > Wi-Fi") : "");
+        set_text(S.cf_hint, st == 0 || st == CF_ST_WAIT ? "" : st == CF_ST_NO_WIFI ? tr_keys("<Play> tries again") : tr_keys("<Back>: done"));
     }
 }
 
@@ -119,18 +151,47 @@ void cover_find_open(int64_t album, int from_np)
     lib_album_t a;
     if (!S.lib || library_album_info(S.lib, album, &a)) return;
     if (!a.title[0]) { ui_toast("It has no album name to look for", 2500); return; }
-    if (stack_full() || !cover_net(WT_NONE)) return;
-    if (cf_find(&a)) { ui_toast("Can't look covers up here", 2000); return; }
+    if (stack_full()) return;
+    g_then.album = album;
+    int net = net_or_wait(WT_CF, "Finding covers needs Wi-Fi", g_on_its_way);
+    if (!net) return;
+    if (net == 1 && cf_find(&a)) { ui_toast("Can't look covers up here", 2000); return; }
+    g_wait = net == 2;                             /* (looked for once Wi-Fi has connected: cf_poll) */
+    g_wait_at = lv_tick_get();
     S.cf_album = album;
     S.cf_k = 0;
     S.cf_drawn = -1;
-    if (!push(L_COVER_FIND, a.title, 0)) { cf_find_close(); return; }   /* (titled with the album: what's looked for) */
+    if (!push(L_COVER_FIND, a.title, 0)) { cf_find_close(); g_wait = 0; return; }   /* (titled with the album: what's looked for) */
     S.stack[S.depth - 1].back_to_np = from_np;
+}
+
+/* "Turn on Wi-Fi" was chosen, for a Find cover: its screen at once, waiting
+ * for Wi-Fi (the question is put away: what it was asked over is on top
+ * again). From Now Playing: opened over it, and <Back> goes back to it. */
+void cover_then_run(void)
+{
+    int np = S.now_playing_view, depth = S.depth;
+    g_on_its_way = 1;
+    if (S.stack[S.depth - 1].kind == L_COVER_FIND && !np) {   /* (asked from the screen itself, <Play> tries again) */
+        g_wait = 1;
+        g_wait_at = lv_tick_get();
+    } else {
+        S.now_playing_view = 0;
+        cover_find_open(g_then.album, np);
+        if (np && S.depth == depth) S.now_playing_view = 1;
+    }
+    g_on_its_way = 0;
 }
 
 void cover_find_key(ui_key_t k)
 {
-    int n = 0, st = cf_find_state(&n);
+    int n = 0, st = page_state(&n);
+    if (k == UI_KEY_OK && st == CF_ST_NO_WIFI) {   /* tries again: Wi-Fi waited for again, or asked for */
+        g_then.album = S.cf_album;
+        int net = net_or_wait(WT_CF, "Finding covers needs Wi-Fi", 0);
+        if (net) { g_wait = 1; g_wait_at = lv_tick_get(); }   /* (there by now: cf_poll asks at its next turn) */
+        return;
+    }
     switch (k) {
     case UI_KEY_UP: if (S.cf_k > 0) S.cf_k--; break;
     case UI_KEY_DOWN: if (S.cf_k + 1 < n) S.cf_k++; break;
@@ -227,10 +288,18 @@ int cf_poll(void)
     level_t *l = &S.stack[S.depth - 1];
     if (l->kind == L_LIBRARY && !S.now_playing_view && b.running) render(R_CONTENT);   /* (its count) */
     if (l->kind != L_COVER_FIND || S.now_playing_view) return b.running;
-    int n = 0, st = cf_find_state(&n);
+    /* waiting for Wi-Fi: looked for as soon as the network can be used; given up after a while, and said */
+    if (g_wait == 1) {
+        char why[96];
+        lib_album_t a;
+        if (!S.hooks.radio_ready || S.hooks.radio_ready(why, sizeof why) == 0)
+            g_wait = !S.lib || library_album_info(S.lib, S.cf_album, &a) || cf_find(&a) ? 2 : 0;
+        else if (lv_tick_elaps(g_wait_at) >= NET_WAIT_MS) g_wait = 2;
+    }
+    int n = 0, st = page_state(&n);
     int pic = st == 1 && n ? cf_find_show(S.cf_k, NULL, NULL) : -1;
     int k = S.cf_k >= n ? (n ? n - 1 : 0) : S.cf_k;
-    int now = (st + 2) | (n << 3) | ((pic + 2) << 8) | (k << 11);
+    int now = (st + 5) | (n << 3) | ((pic + 2) << 8) | (k << 11);
     if (now != S.cf_drawn) render(R_CONTENT);
-    return st == 0 || pic == 0 || b.running;
+    return st == 0 || st == CF_ST_WAIT || pic == 0 || b.running;
 }

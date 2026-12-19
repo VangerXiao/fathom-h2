@@ -1,0 +1,37 @@
+{
+ "entities": {
+  "Q999999803": {
+   "type": "item",
+   "id": "Q999999803",
+   "labels": {
+    "en": {
+     "language": "en",
+     "value": "Tide Tables"
+    }
+   },
+   "claims": {
+    "P31": [
+     {
+      "mainsnak": {
+       "snaktype": "value",
+       "property": "P31",
+       "hash": "0",
+       "datavalue": {
+        "value": {
+         "entity-type": "item",
+         "numeric-id": 999999862,
+         "id": "Q999999862"
+        },
+        "type": "wikibase-entityid"
+       }
+      },
+      "type": "statement",
+      "id": "x",
+      "rank": "normal"
+     }
+    ]
+   }
+  }
+ },
+ "success": 1
+}

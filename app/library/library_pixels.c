@@ -167,6 +167,50 @@ int library_logo_rgb(const unsigned char *rgb, int w, int h, uint16_t *large, ui
     return r;
 }
 
+int library_art_decode_banner(const unsigned char *enc, size_t len, int w, int h, int fade_from, uint32_t bg,
+                              uint16_t *pixels)
+{
+    unsigned char *img;
+    int sw, sh;
+    if (w < 1 || h < 1 || w > 1024 || h > 1024) return -1;
+    if (art_decode_mem(enc, len, (w > h ? w : h) * 3 / 2, &ART_LIMITS, &img, &sw, &sh)) return -1;
+    /* the widest part of it in the banner's shape: all its width and the rows
+     * from a fifth of what's left over down (a portrait's face is nearer
+     * its top than its middle), or all its height and the middle columns */
+    int cw = sw, ch = (int)((long long)sw * h / w), x0 = 0, y0 = 0;
+    if (ch > sh) { ch = sh; cw = (int)((long long)sh * w / h); x0 = (sw - cw) / 2; }
+    else y0 = (sh - ch) / 5;
+    if (cw < 1) cw = 1;
+    if (ch < 1) ch = 1;
+    unsigned char *rs = malloc((size_t)w * (size_t)h * 3);
+    if (!rs) { free(img); return -1; }
+    area_downscale(img + 3 * ((size_t)y0 * (size_t)sw + (size_t)x0), cw, ch, sw * 3, rs, w, h, w * 3);
+    free(img);
+    /* Dithered as a cover is, less and less down the fade and not at all at
+     * its end: the fade's last steps, dithered, are a grain over the flat
+     * colour beneath, and that colour itself is exactly the screen's. */
+    static const int bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+    int br = (int)((bg >> 16) & 255), bgn = (int)((bg >> 8) & 255), bb = (int)(bg & 255);
+    if (fade_from < 0) fade_from = 0;
+    for (int y = 0; y < h; y++) {
+        /* (eased: slow at first, so the picture's lower half isn't a grey veil) */
+        int t = y < fade_from ? 0 : (y - fade_from + 1) * 256 / (h - fade_from), k = t * t / 256;
+        const unsigned char *p = rs + (size_t)y * (size_t)w * 3;
+        for (int x = 0; x < w; x++, p += 3) {
+            int d = bayer[y & 3][x & 3];
+            int r = p[0] + (br - p[0]) * k / 256 + ((d >> 1) - 4) * (256 - k) / 256;
+            int g = p[1] + (bgn - p[1]) * k / 256 + ((d >> 2) - 2) * (256 - k) / 256;
+            int b = p[2] + (bb - p[2]) * k / 256 + ((d >> 1) - 4) * (256 - k) / 256;
+            r = r < 0 ? 0 : r > 255 ? 255 : r;
+            g = g < 0 ? 0 : g > 255 ? 255 : g;
+            b = b < 0 ? 0 : b > 255 ? 255 : b;
+            pixels[(size_t)y * (size_t)w + (size_t)x] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+        }
+    }
+    free(rs);
+    return 0;
+}
+
 int library_art_decode(const unsigned char *enc, size_t len, int size, uint16_t *pixels)
 {
     unsigned char *img;

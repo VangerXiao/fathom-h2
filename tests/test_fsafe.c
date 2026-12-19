@@ -59,6 +59,45 @@ int main(void)
     if (chmod(p, 0) == 0 && geteuid() != 0 && access(p, R_OK) != 0) CHECK(file_unreadable(p) == 1);   /* (FAT keeps no modes) */
     unlink(p);
 
+    /* file_dedupe: a folder where no name is there twice (all a computer's
+     * file system can hold; the double one is tried on the H2, on an exFAT
+     * image made for it: tools/exfat/dedupe.c) is listed and left as it is,
+     * what an earlier mend set aside included (".dup" before, now the name
+     * with its last letter ~); no folder: nothing */
+    {
+        char a[700], b[700], c[700];
+        snprintf(a, sizeof a, "%s/settings.ini", dir);
+        snprintf(b, sizeof b, "%s/settings.ini.dup", dir);
+        snprintf(c, sizeof c, "%s/settings.in~", dir);
+        t_write_text(a, "one");
+        t_write_text(b, "spare");
+        t_write_text(c, "aside");
+        for (int i = 0; i < 700; i++) {     /* (more names than it looks at: it stops, it doesn't fail) */
+            snprintf(p, sizeof p, "%s/f%03d", dir, i);
+            t_write_text(p, "");
+        }
+        CHECK(file_dedupe(dir) == 0);
+        size_t len = 0;
+        char *t = file_read_all(a, 100, &len, NULL);
+        CHECK(t && !strcmp(t, "one"));
+        free(t);
+        t = file_read_all(b, 100, &len, NULL);
+        CHECK(t && !strcmp(t, "spare"));
+        free(t);
+        t = file_read_all(c, 100, &len, NULL);
+        CHECK(t && !strcmp(t, "aside"));
+        free(t);
+        unlink(c);
+        for (int i = 0; i < 700; i++) {
+            snprintf(p, sizeof p, "%s/f%03d", dir, i);
+            CHECK(unlink(p) == 0);
+        }
+        unlink(a);
+        unlink(b);
+        snprintf(p, sizeof p, "%s/none", dir);
+        CHECK(file_dedupe(p) == 0);
+    }
+
     rmdir(dir);
     return t_result();
 }

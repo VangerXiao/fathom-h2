@@ -30,7 +30,7 @@ set(FATHOM_SRC_LIBRARY
   ${_r}/library/library_scan_playlists.c ${_r}/library/library_covers.c
   ${_r}/library/library_groups.c
   ${_r}/library/library_search.c ${_r}/library/library_trying.c ${_r}/library/library_upkeep.c
-  ${_r}/library/reader.c ${_r}/library/artdec.c ${_r}/library/fatwalk.c ${_r}/library/playlist.c
+  ${_r}/library/reader.c ${_r}/library/artdec.c ${_r}/library/fatwalk.c ${_r}/library/exfatwalk.c ${_r}/library/playlist.c
   ${_r}/library/stb_impl.c ${_r}/library/lyrics.c)
 
 set(FATHOM_SRC_SHUFFLE
@@ -45,9 +45,9 @@ set(FATHOM_SRC_FFMPEG
 
 set(FATHOM_SRC_NET
   ${_r}/net/http.c ${_r}/net/json.c ${_r}/net/radiodir.c ${_r}/net/radioicon.c ${_r}/net/podcast.c
-  ${_r}/net/podsync.c ${_r}/net/coverfind.c ${_r}/net/netclock.c ${_r}/net/sha256.c ${_r}/net/unzip.c
+  ${_r}/net/podsync.c ${_r}/net/coverfind.c ${_r}/net/artistinfo.c ${_r}/net/albuminfo.c ${_r}/net/netclock.c ${_r}/net/sha256.c ${_r}/net/unzip.c
   ${_r}/net/update.c ${_r}/net/packfetch.c ${_r}/net/lyricfind.c ${_r}/net/neturl.c ${_r}/net/portal.c
-  ${_r}/net/podstore.c)
+  ${_r}/net/podstore.c ${_r}/net/scrobble.c ${_r}/sys/md5.c)
 
 set(FATHOM_SRC_ENGINE
   ${_r}/audio/engine.c ${_r}/audio/loudness.c ${_r}/audio/btconv.c ${_r}/audio/eq.c ${_r}/audio/tempo.c
@@ -69,7 +69,7 @@ set(FATHOM_SRC_UI
   ${_r}/ui/ui_np.c
   ${_r}/ui/ui_flow.c
   ${_r}/ui/ui_header.c
-  ${_r}/ui/ui_coverfind.c
+  ${_r}/ui/ui_coverfind.c ${_r}/ui/ui_artistinfo.c
   ${_r}/ui/ui_eq.c
   ${_r}/ui/ui_theme_edit.c
   ${_r}/ui/ui_radio.c
@@ -82,7 +82,8 @@ set(FATHOM_SRC_UI
   ${_r}/ui/ui_settings.c
   ${_r}/ui/ui_pane.c
   ${_r}/ui/ui_tiles.c
-  ${_r}/ui/ui_grid.c)
+  ${_r}/ui/ui_grid.c
+  ${_r}/ui/ui_scrobble.c)
 
 # What a tool that only plays or measures a file needs beside the decoders
 set(FATHOM_SRC_DECODE_TOOL

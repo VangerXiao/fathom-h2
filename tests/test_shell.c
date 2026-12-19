@@ -37,6 +37,10 @@ static void *many(void *arg)
 static int forks;
 static void forked(void) { forks++; }
 
+/* (sh_run_until's stop: once the clock is past g_stop_at) */
+static long g_stop_at;
+static int stop_due(void) { return (long)clock_ms() >= g_stop_at; }
+
 static void test_sh_run(void)
 {
     static char big[400000];
@@ -102,6 +106,32 @@ static void test_sh_run(void)
     /* one that ends in time isn't cut */
     CHECK(sh_run_for("sleep 0.2; echo done", out, sizeof out, 5) == 0 && !strcmp(out, "done\n"));
     unlink(pids);
+
+    /* Cut short when its work is no longer wanted (Bluetooth turned off while it starts): SH_STOPPED
+     * within a moment of being told, long before its deadline, with what it printed first kept and
+     * everything it started gone; nothing about it in the log (it's no failure). One never told to
+     * stop runs to its end; one told before it begins doesn't get far. */
+    snprintf(cmd, sizeof cmd,
+             "echo early; sleep 60 & echo $! > %s; (sleep 60; echo late) & echo $! >> %s; echo $$ >> %s; sleep 60",
+             pids, pids, pids);
+    g_stop_at = (long)clock_ms() + 400;
+    t0 = (long)clock_ms();
+    CHECK(sh_run_until(cmd, out, sizeof out, 30, stop_due) == SH_STOPPED);
+    took = (long)clock_ms() - t0;
+    CHECK(took >= 400 && took < 3000);
+    CHECK(!strcmp(out, "early\n"));
+    f = fopen(pids, "r");
+    a = b = c = 0;
+    CHECK(f && fscanf(f, "%d %d %d", &a, &b, &c) == 3);
+    if (f) fclose(f);
+    if (a > 1 && b > 1 && c > 1) CHECK(gone(a) && gone(b) && gone(c));
+    unlink(pids);
+    g_stop_at = (long)clock_ms() + 60000;
+    CHECK(sh_run_until("sleep 0.3; echo done", out, sizeof out, 5, stop_due) == 0 && !strcmp(out, "done\n"));
+    g_stop_at = 0;
+    t0 = (long)clock_ms();
+    CHECK(sh_run_until("sleep 30; echo done", out, sizeof out, 60, stop_due) == SH_STOPPED && !out[0]);
+    CHECK((long)clock_ms() - t0 < 3000);
 
     /* What the log says of one that was cut: the helper's name and no more.
      * Its arguments can be a password (fathom-wifi connect NAME PASSWORD; the
