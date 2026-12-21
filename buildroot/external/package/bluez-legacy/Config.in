@@ -1,0 +1,9 @@
+config BR2_PACKAGE_BLUEZ_LEGACY
+	bool "bluez-legacy"
+	help
+	  Two tools from BlueZ 5.50, kept for the EROS Q hw3's CSR8811 Bluetooth
+	  chip (hw4's Broadcom part goes through the kernel's hci_bcm instead):
+	  bccmd loads the chip's PSR patch over BCSP, and hciattach then attaches
+	  the HCI UART line discipline (H4). They go to the card
+	  (fathom/bt/usr/sbin); fathom-bluetooth uses them when the card has
+	  fathom/firmware/csr8811.psr.

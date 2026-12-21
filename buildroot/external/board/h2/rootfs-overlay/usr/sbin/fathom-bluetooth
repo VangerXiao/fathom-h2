@@ -2,7 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms under GPLv3 section 7: see LICENSE.
 #
-# The Bluetooth chip (BCM4343A1 on UART0, kernel driver hci_uart_bcm):
+# The Bluetooth chip:
+#   hw4/hw2: BCM4343A1 on UART0, kernel driver hci_uart_bcm, patch from
+#            fathom/firmware/brcm/BCM43430A1.hcd
+#   hw3:     CSR8811 on UART0, no kernel driver: the patch is the stock system's
+#            csr8811.psr (fathom/firmware/csr8811.psr, copied by the bootloader);
+#            bccmd loads it over BCSP and hciattach attaches H4 at 3 Mbaud, as
+#            the stock firmware's bt_init did (the two tools: fathom/bt/usr/sbin)
 #   fathom-bluetooth on       power it up and load its firmware patch: hci0
 #   fathom-bluetooth off      power it down (the default: it draws current while on)
 #   fathom-bluetooth status
@@ -22,6 +28,10 @@ HCI=/sys/class/bluetooth/hci0
 HCIWAIT=100                             # hci0 is given this many tenths of a second to appear
 MODS=/mnt/sd/fathom/wifi/modules        # (Wi-Fi's folder: the kernel's modules, all of them)
 PROCMODS=/proc/modules
+# hw3's chip: its patch on the card means the CSR8811 (the Broadcom firmware
+# path keeps fathom/firmware/brcm/BCM43430A1.hcd instead)
+CSR=/mnt/sd/fathom/firmware/csr8811.psr
+CSR_BIN=/mnt/sd/fathom/bt/usr/sbin
 
 # Each module in turn, those not loaded yet (lsmod names them with _ for -)
 load() {
@@ -38,6 +48,37 @@ unload() {
     return 0
 }
 
+# hw3: the CSR8811. The same modules as hw4 (H4 is in hci_uart; the Broadcom
+# driver btbcm is only a dependency there and never binds), then the stock
+# firmware's two steps: bccmd puts csr8811.psr into the chip over BCSP on
+# /dev/ttyS0, hciattach then attaches H4 at 3 Mbaud.
+csr_on() {
+    load || { say "can't load its driver (from $MODS)"; csr_off; return 1; }
+    if [ -f $CSR ]; then
+        $CSR_BIN/bccmd -t bcsp -d /dev/ttyS0 -b 115200 psload -r $CSR > /tmp/bccmd.log 2>&1 ||
+            say "bccmd couldn't load $CSR"
+    else
+        say "no CSR8811 patch at $CSR: starting without it"
+    fi
+    $CSR_BIN/hciattach -s 115200 /dev/ttyS0 any 3000000 > /tmp/hciattach.log 2>&1 ||
+        say "hciattach failed"
+    i=0
+    while [ $i -lt $HCIWAIT ]; do
+        [ -e $HCI ] && break
+        sleep 0.1
+        i=$((i + 1))
+    done
+    [ -e $HCI ] || { say "no hci0"; csr_off; return 1; }
+    say "on (hci0)"
+}
+csr_off() {
+    killall hciattach 2>/dev/null
+    for m in rfcomm hci_uart btbcm bluetooth crc16; do
+        grep -q "^$m " $PROCMODS 2>/dev/null && rmmod $m 2>/dev/null
+    done
+    return 0
+}
+
 say() { echo "bluetooth: $1"; }
 
 case "$1" in
@@ -45,6 +86,10 @@ on)
     # (start-up's "off" still under way, S35bluetooth: 3 s at most)
     i=0
     while [ -d /var/run/fathom-bluetooth.off ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    if [ -f $CSR ]; then
+        csr_on
+        exit $?
+    fi
     [ -f $FW ] || say "no firmware patch at $FW: starting without it"
     if [ -d $DRV ]; then
         # (loaded already: bound again, the patch read afresh)
@@ -73,6 +118,10 @@ on)
     say "on (hci0)"
     ;;
 off)
+    if [ -f $CSR ]; then
+        csr_off
+        exit 0
+    fi
     # Unbound (the chip powered down), then the driver unloaded; a module
     # something still holds stays (rmmod refuses), and the next "on" binds again
     [ -e $DRV/$DEV ] && echo $DEV > $DRV/unbind

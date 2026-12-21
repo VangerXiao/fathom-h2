@@ -102,6 +102,8 @@ BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_AUDIO=y
 BR2_PACKAGE_BLUEZ_ALSA=y
 # aptX (classic) through libfreeaptx: external.mk
 BR2_PACKAGE_LIBFREEAPTX=y
+# hw3's CSR8811: bccmd and hciattach from BlueZ 5.50, on the card (fathom/bt)
+BR2_PACKAGE_BLUEZ_LEGACY=y
 # Wi-Fi: wpa_supplicant (nl80211, internal crypto, wpa_cli), run from the card
 # (fathom/wifi, staged by post-build.sh) like Bluetooth. (iw went in 2026-12:
 # nothing runs it; it was a tool for looking at the radio by hand over SSH.)

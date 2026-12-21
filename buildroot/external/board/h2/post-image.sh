@@ -55,6 +55,14 @@ if [ -d "$BINARIES_DIR/bt" ]; then
     cp -rL "$BINARIES_DIR/bt" "$sd/fathom/bt"
 fi
 
+# The hw3 CSR8811's legacy BlueZ tools (bccmd, hciattach: the bluez-legacy
+# package), beside them on the card
+if [ -d "$BINARIES_DIR/bluez-legacy" ]; then
+    mkdir -p "$sd/fathom/bt/usr/sbin"
+    cp -L "$BINARIES_DIR/bluez-legacy/bccmd" "$BINARIES_DIR/bluez-legacy/hciattach" \
+        "$sd/fathom/bt/usr/sbin/"
+fi
+
 # Wi-Fi, run from the card (post-build.sh staged it): fathom/wifi. The user's
 # saved networks (fathom/wifi/networks.conf) aren't in the image: kept on update.
 if [ -d "$BINARIES_DIR/wifi" ]; then

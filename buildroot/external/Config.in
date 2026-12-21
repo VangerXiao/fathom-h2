@@ -2,3 +2,4 @@
 source "$BR2_EXTERNAL_FATHOM_PATH/package/fathom-player/Config.in"
 source "$BR2_EXTERNAL_FATHOM_PATH/package/fathom-system/Config.in"
 source "$BR2_EXTERNAL_FATHOM_PATH/package/libfreeaptx/Config.in"
+source "$BR2_EXTERNAL_FATHOM_PATH/package/bluez-legacy/Config.in"
