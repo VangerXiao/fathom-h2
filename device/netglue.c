@@ -108,6 +108,8 @@ void net_poll(lv_timer_t *t)
     share_set_wifi(up);
     if (wifi_usb_mode()) {
         if (up && !g_usb_ntp_was) sh_run(FATHOM_NTP " usb >/dev/null 2>&1", NULL, 0);
+        else if (!up && g_usb_ntp_was)           /* (the switch off or the cable out: stop trying) */
+            sh_run("kill $(cat /var/run/fathom-ntp.lock/pid 2>/dev/null) 2>/dev/null", NULL, 0);
         g_usb_ntp_was = up;
     }
     unsigned s = share_seq();

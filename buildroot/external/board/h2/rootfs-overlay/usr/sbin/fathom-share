@@ -209,7 +209,9 @@ CONF
     # (mdnsd answers for the service's name as the host: fathom-h2.local)
     printf 'name fathom-h2\ntype _webdavs._tcp\nport 443\ntxt path=/\n' > $RUN/mdns.d/webdav.service
     chmod 644 $RUN/mdns.d/webdav.service                # (umask 077 above: for nobody to read)
-    if [ -x $S/usr/sbin/mdnsd ]; then
+    # (Bonjour only where there is Wi-Fi to carry it; on hw3 the drive is reached
+    # by its address 10.42.0.1 over the USB link)
+    if [ -x $S/usr/sbin/mdnsd ] && [ -e /sys/class/net/wlan0 ]; then
         mdnsd_stop
         # (start-stop-daemon without -b becomes mdnsd, as nobody: $! is mdnsd's pid)
         nice -n 19 start-stop-daemon -S -c nobody:nobody -x $S/usr/sbin/mdnsd -- -n -i wlan0 $RUN/mdns.d > /dev/null 2>&1 &
