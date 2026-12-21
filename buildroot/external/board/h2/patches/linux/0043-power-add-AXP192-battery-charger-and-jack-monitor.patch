@@ -80,7 +80,7 @@ diff -Naur a/drivers/power/supply/axp192_battery.c b/drivers/power/supply/axp192
 +#define AXP192_STATUS_ACIN	BIT(7)
 +#define AXP192_STATUS_VBUS	BIT(5)
 +#define AXP192_STATUS_CHARGING	BIT(2)
-+#define AXP192_STATUS_VBUS_SHORT BIT(1)
++#define AXP192_STATUS_INPUT_SHORT BIT(1)	/* ACIN and VBUS tied on the PCB */
 +
 +#define AXP192_JACK_POLL_MS	250
 +
@@ -172,8 +172,11 @@ diff -Naur a/drivers/power/supply/axp192_battery.c b/drivers/power/supply/axp192
 +	case POWER_SUPPLY_PROP_ONLINE:		/* USB power present */
 +		ret = regmap_read(b->regmap, AXP192_STATUS, &s);
 +		if (!ret)
-+			val->intval = !!(s & AXP192_STATUS_VBUS) &&
-+				      !(s & AXP192_STATUS_VBUS_SHORT);
++			/* Bit 1 (INPUT_SHORT) says ACIN and VBUS are tied on the
++			 * board (so on hw2/hw3): it is a strap, not a fault,
++			 * and VBUS is still there. Any external input counts. */
++			val->intval = !!(s & (AXP192_STATUS_ACIN |
++					      AXP192_STATUS_VBUS));
 +		return ret;
 +	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 +		ret = axp192_read_vbat(b, &mv);

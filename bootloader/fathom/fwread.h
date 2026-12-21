@@ -7,11 +7,20 @@
 
 #include <stdint.h>
 
-/* Where the three files go on the card, and the marker of a copy that was
- * tried and couldn't be made (so that it isn't tried at every start). */
+/* Where the files go on the card, and the marker of a copy that was
+ * tried and couldn't be made (so that it isn't tried at every start).
+ * hw4 (EROSQN_VER 4): the Broadcom Bluetooth patch and the Wi-Fi firmware
+ * and its calibration, three files under brcm/. hw3 (EROSQN_VER 3): the
+ * Qualcomm CSR8811's patch/configuration, one file; there is no Wi-Fi. */
+#if EROSQN_VER == 3
+#define FATHOM_FW_DIR   "/fathom/firmware"
+#define FATHOM_FW_N     1
+#else
 #define FATHOM_FW_DIR   "/fathom/firmware/brcm"
+#define FATHOM_FW_N     3
+#endif
 #define FATHOM_FW_TRIED FATHOM_FW_DIR "/.not-copied"
-extern const char* const fathom_fw_card_names[3];   /* Bluetooth, Wi-Fi, Wi-Fi's calibration */
+extern const char* const fathom_fw_card_names[FATHOM_FW_N];
 
 /* What is done with the files. begin: once, when the three have been found
  * in the flash and before the first is read; file: each in turn (i: 0 to 2),

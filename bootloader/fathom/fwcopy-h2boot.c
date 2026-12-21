@@ -120,24 +120,42 @@ void fathom_copy_firmware(bool asked)
     if(!asked) {
         if(!has_dir("/fathom"))             /* not a Fathom card */
             return;
-        if(has_file(card_names[0]) && has_file(card_names[1]) && has_file(card_names[2]))
+        bool have = true;
+        for(int i = 0; i < FATHOM_FW_N; i++)
+            if(!has_file(card_names[i]))
+                have = false;
+        if(have)
             return;
         if(has_file(TRIED))
             return;
     }
 
+#if EROSQN_VER == 3
+    splashf(0, "Copying the Bluetooth\nfirmware from the\nstock firmware...");
+#else
     splashf(0, "Copying the Bluetooth and\nWi-Fi firmware from the\nstock firmware...");
+#endif
     long start = current_tick;
     const char* why = "";
     if(copy_firmware(&why) == 0) {
+#if EROSQN_VER == 3
+        splashf(asked ? 3*HZ : HZ, "Bluetooth firmware\ncopied\n(%ld s)",
+                (current_tick - start + HZ/2) / HZ);
+#else
         splashf(asked ? 3*HZ : HZ, "Bluetooth and Wi-Fi\nfirmware copied\n(%ld s)",
                 (current_tick - start + HZ/2) / HZ);
+#endif
     } else {
+#if EROSQN_VER == 3
+        const char* what = "Couldn't copy the Bluetooth\nfirmware:\n%s";
+#else
+        const char* what = "Couldn't copy the Bluetooth\nand Wi-Fi firmware:\n%s";
+#endif
         if(!asked) {
             mark_tried();
-            splashf(3*HZ, "Couldn't copy the Bluetooth\nand Wi-Fi firmware:\n%s", why);
+            splashf(3*HZ, what, why);
         } else {
-            splashf(5*HZ, "Couldn't copy the Bluetooth\nand Wi-Fi firmware:\n%s", why);
+            splashf(5*HZ, what, why);
         }
     }
 }

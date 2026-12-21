@@ -25,6 +25,14 @@
 #include <stdbool.h>
 #include <string.h>
 
+#if EROSQN_VER == 3
+static const char* const stock_names[FATHOM_FW_N] = {
+    "/etc/csr8811.psr",                        /* CSR8811's patch/configuration */
+};
+const char* const fathom_fw_card_names[FATHOM_FW_N] = {
+    FATHOM_FW_DIR "/csr8811.psr",
+};
+#else
 static const char* const stock_names[3] = {
     "BCM4343A1_001.002.009.0122.0538.hcd",     /* Bluetooth */
     "cyw43438-7.46.58.35.bin",                 /* Wi-Fi */
@@ -35,6 +43,7 @@ const char* const fathom_fw_card_names[3] = {
     FATHOM_FW_DIR "/brcmfmac43430-sdio.bin",
     FATHOM_FW_DIR "/brcmfmac43430-sdio.txt",
 };
+#endif
 
 static int read_flash(void* ctx, uint32_t addr, void* buf, uint32_t len)
 {
@@ -67,8 +76,8 @@ int fathom_firmware_read(const struct fathom_fw_sink* to, void* ctx, const char*
     int handles[5] = {0, 0, 0, 0, 0}, ret = -1;
     struct fwc f;
     memset(&f, 0, sizeof(f));
-    struct fwc_file files[3];
-    for(int i = 0; i < 3; i++)
+    struct fwc_file files[FATHOM_FW_N];
+    for(int i = 0; i < FATHOM_FW_N; i++)
         files[i].name = stock_names[i];
 
     size_t sizes[4] = {FWC_PEB_SIZE, FWC_DATA_MAX * sizeof(struct fwc_data),
@@ -98,12 +107,12 @@ int fathom_firmware_read(const struct fathom_fw_sink* to, void* ctx, const char*
     f.read = read_flash;
     f.ctx = ndrv;
 
-    if(fwc_scan(&f, files, 3) < 0) {
+    if(fwc_scan(&f, files, FATHOM_FW_N) < 0) {
         *why = "No stock firmware in the flash";
         goto out_nand;
     }
     uint32_t largest = 0;
-    for(int i = 0; i < 3; i++) {
+    for(int i = 0; i < FATHOM_FW_N; i++) {
         if(!files[i].inum) {
             *why = "Not in the stock firmware";
             goto out_nand;
@@ -123,14 +132,18 @@ int fathom_firmware_read(const struct fathom_fw_sink* to, void* ctx, const char*
     uint8_t* out = core_get_data(handles[4]);
 
     to->begin(ctx);
-    for(int i = 0; i < 3; i++) {
+    for(int i = 0; i < FATHOM_FW_N; i++) {
         if(fwc_extract(&f, &files[i], out, mem[3]) < 0) {
             *why = "Read error";
             goto out_nand;
         }
+#if EROSQN_VER == 3
+        bool ok = files[i].size > 0;          /* a PSR file: text, read by the BT loader */
+#else
         bool ok = i == 0 ? fwc_check_hcd(out, files[i].size)
                 : i == 1 ? fwc_check_wifi_fw(out, files[i].size)
                          : fwc_check_nvram(out, files[i].size);
+#endif
         if(!ok) {
             *why = "It doesn't look right";
             goto out_nand;

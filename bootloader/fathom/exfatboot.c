@@ -395,8 +395,13 @@ static const struct fathom_fw_sink to_archive = {
 /* the two folders the firmware's files are in */
 static int fw_folders(struct bootcpio* c)
 {
-    return bootcpio_dir(c, HAND_CARD "/fathom/firmware", 0755) < 0
-        || bootcpio_dir(c, HAND_CARD FATHOM_FW_DIR, 0755) < 0 ? -1 : 0;
+    if(bootcpio_dir(c, HAND_CARD "/fathom/firmware", 0755) < 0)
+        return -1;
+#if EROSQN_VER != 3
+    if(bootcpio_dir(c, HAND_CARD FATHOM_FW_DIR, 0755) < 0)
+        return -1;
+#endif
+    return 0;
 }
 
 /* The archive, when there is something for the card and a safe place for it:
@@ -425,7 +430,7 @@ static uint32_t hand_over(unsigned flags, struct kernel* k, uint32_t load, bool*
     bool want_fw = asked;
     if(!asked && !tried) {
         struct exfat_file f;
-        for(int i = 0; i < 3; i++)
+        for(int i = 0; i < FATHOM_FW_N; i++)
             if(exfat_find(&fs, fathom_fw_card_names[i], &f) == EXFAT_E_NOENT)
                 want_fw = true;
     }
@@ -467,7 +472,11 @@ static uint32_t hand_over(unsigned flags, struct kernel* k, uint32_t load, bool*
          * struct is all it knows, so a copy of it is the archive as it was */
         struct bootcpio before = c;
         const char* why = to_archive.cant;
+#if EROSQN_VER == 3
+        splashf(0, "Copying the Bluetooth\nfirmware from the\nstock firmware...");
+#else
         splashf(0, "Copying the Bluetooth and\nWi-Fi firmware from the\nstock firmware...");
+#endif
         *said = true;
         if(fw_folders(&c) == 0 && fathom_firmware_read(&to_archive, &c, &why) == 0) {
             any = true;
@@ -481,7 +490,11 @@ static uint32_t hand_over(unsigned flags, struct kernel* k, uint32_t load, bool*
                     goto out;
                 any = true;
             }
+#if EROSQN_VER == 3
+            splashf(asked ? 5*HZ : 3*HZ, "Couldn't copy the Bluetooth\nfirmware:\n%s", why);
+#else
             splashf(asked ? 5*HZ : 3*HZ, "Couldn't copy the Bluetooth\nand Wi-Fi firmware:\n%s", why);
+#endif
         }
     }
     if(want_note) {
