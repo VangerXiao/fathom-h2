@@ -7,7 +7,7 @@
 #            fathom/firmware/brcm/BCM43430A1.hcd
 #   hw3:     CSR8811 on UART0, no kernel driver: the patch is the stock system's
 #            csr8811.psr (fathom/firmware/csr8811.psr, copied by the bootloader);
-#            bccmd loads it over BCSP and hciattach attaches H4 at 3 Mbaud, as
+#            bccmd loads it over H4 and hciattach attaches H4 at 3 Mbaud, as
 #            the stock firmware's bt_init did (the two tools: fathom/bt/usr/sbin)
 #   fathom-bluetooth on       power it up and load its firmware patch: hci0
 #   fathom-bluetooth off      power it down (the default: it draws current while on)
@@ -49,13 +49,14 @@ unload() {
 }
 
 # hw3: the CSR8811. The same modules as hw4 (H4 is in hci_uart; the Broadcom
-# driver btbcm is only a dependency there and never binds), then the stock
-# firmware's two steps: bccmd puts csr8811.psr into the chip over BCSP on
-# /dev/ttyS0, hciattach then attaches H4 at 3 Mbaud.
+# driver btbcm is only a dependency there and never binds). The chip answers
+# H4 at 115200 (not BCSP): bccmd loads csr8811.psr over H4, whose
+# PSKEY_UART_BITRATE (&01ea) then puts the chip at 3 Mbaud; hciattach attaches
+# H4 at 3 Mbaud after it (as the stock firmware's bt_init does).
 csr_on() {
     load || { say "can't load its driver (from $MODS)"; csr_off; return 1; }
     if [ -f $CSR ]; then
-        $CSR_BIN/bccmd -t bcsp -d /dev/ttyS0 -b 115200 psload -r $CSR > /tmp/bccmd.log 2>&1 ||
+        $CSR_BIN/bccmd -t h4 -d /dev/ttyS0 -b 115200 psload -r $CSR > /tmp/bccmd.log 2>&1 ||
             say "bccmd couldn't load $CSR"
     else
         say "no CSR8811 patch at $CSR: starting without it"
