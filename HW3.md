@@ -34,16 +34,20 @@ PB5/PB6/PB8/PB9/PB12/PB15/PB21).
 ### USB-C
 
 hw3's TCS1421 has only CFG1 (PB30, GPIO 62); there is no CFG0 (`PD5` is the
-Back key). CFG1 is the role select on this board: 0 = sink only (what
-Rockbox's hw1-hw3 code leaves it at), 1 = DRP (dual role). The stock firmware
-leaves CFG1 high, and its dmesg shows the dwc2 OTG ID pin switching from host
-to peripheral when a cable is attached (`ID PIN CHANGED! init DWC as A_HOST`
-then `init DWC core as B_PERIPHERAL`); the 5 V switch `USB_DRVVBUS` (PB25) is
-present too. So hw3 is dual-role, not sink-only: a USB-C to USB-C cable works
-(charging and a data connection to a computer), and the port can also act as
-host for a USB DAC. `fathom-usbrole` drives CFG1 for hw3 (0 = sink, 1 = DRP);
-hw2, which lacks CFG0 too but has not been shown to do DRP, keeps the
-sink-only path from PR #13.
+Back key). The stock firmware leaves CFG1 high and its dmesg shows the dwc2
+OTG ID pin switching from host to peripheral when a cable is attached (`ID PIN
+CHANGED! init DWC as A_HOST` then `init DWC core as B_PERIPHERAL`); the 5 V
+switch `USB_DRVVBUS` (PB25) is present too. So hw3 is dual-role, not sink-only:
+a USB-C to USB-C cable works (charging and a data connection to a computer),
+and the port can act as host for a USB DAC.
+
+In practice CFG1 must stay high on hw3: with CFG1 = 0 (the sink the hw4 state
+machine asks for, and what Rockbox's hw3 bootloader leaves) Fathom's Linux USB
+gadget did not enumerate at all on the player (the PC saw nothing), while with
+CFG1 = 1 it does. So `fathom-usbrole` keeps CFG1 = 1 for hw3 (role chosen by the
+ID signal, like the stock firmware) and its state machine only decides whether
+to look for a USB DAC. hw2, which lacks CFG0 too but has not been shown to do
+DRP, keeps the sink-only path from PR #13.
 
 ### Display
 
@@ -134,9 +138,10 @@ the card; do that before relying on the player.
   3 Mbaud). That is not the Broadcom serdev part Fathom uses on hw4/hw2, so
   the hw3 device tree leaves UART0 off and Bluetooth is unavailable for now.
 - **No Wi-Fi.** hw3 has no Wi-Fi module.
-- **USB-C role on hw3 is CFG1-only DRP.** Host mode (USB DAC input, 5 V out)
-  uses CFG1=1 like the stock firmware; it still has to be tested on the
-  player. The gadget side (drive, network, serial, USB DAC device) works.
+- **USB-C role on hw3 is CFG1-only DRP, kept high** (CFG1=0 gave no USB
+  gadget on the player). The gadget side (drive, network, serial, USB DAC
+  device) works; host mode (USB DAC input, 5 V out) still has to be tested
+  with a USB DAC.
 - The AXP192 has no fuel gauge; capacity comes from the Rockbox open-circuit
   voltage curve and sags under load.
 - Display: GC9308-class panel with the GC9308 init; if colours or orientation

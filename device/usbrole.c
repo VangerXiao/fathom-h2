@@ -88,6 +88,9 @@
 
 static int g_cfg1 = -1, g_cfg0 = -1;
 static int g_sink_only;         /* no CFG0 (hw2): the port stays a sink */
+static int g_always_drp;        /* hw3: CFG1 = 1 (dual role) is the only mode
+                                 * its USB comes up in, as the stock firmware
+                                 * leaves it; 0 (sink) gave no gadget */
 static char g_vbus_state[300];   /* /sys/class/regulator/regulator.N/state of "usb-vbus" */
 static volatile sig_atomic_t g_quit;
 
@@ -255,7 +258,7 @@ static int board_is_hw3(void)
 
 static void set_drp(int on)
 {
-    gpio_line_set(g_cfg1, on);
+    gpio_line_set(g_cfg1, g_always_drp ? 1 : on);
     if (g_cfg0 >= 0) gpio_line_set(g_cfg0, on);
     say("%s", on ? "dual role (looking for a USB DAC)" : "sink only");
     if (!on) audio_driver_unload();
@@ -431,7 +434,12 @@ int main(void)
          * with that one pin. On hw2 (stock V1.4-V1.6) the extra pin is not
          * available, so the port is left a sink. */
         if (board_is_hw3()) {
-            say("%s", "no TCS1421 CFG0 (hw3): CFG1 alone selects sink/DRP");
+            /* CFG1 = 1 (dual role, as the stock firmware leaves it): the
+             * ID signal picks the role; CFG1 = 0 did not bring up the USB
+             * gadget on hw3 (seen on the player), so the pin stays high. */
+            g_always_drp = 1;
+            gpio_line_set(g_cfg1, 1);
+            say("%s", "no TCS1421 CFG0 (hw3): CFG1 high, dual role as the stock firmware");
         } else {
             g_sink_only = 1;
             say("%s", "no TCS1421 CFG0 (hw2): sink only");
