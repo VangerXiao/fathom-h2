@@ -27,7 +27,7 @@
 
 #if EROSQN_VER == 3
 static const char* const stock_names[FATHOM_FW_N] = {
-    "/etc/csr8811.psr",                        /* CSR8811's patch/configuration */
+    "csr8811.psr",                             /* its patch/configuration, in the stock /etc */
 };
 const char* const fathom_fw_card_names[FATHOM_FW_N] = {
     FATHOM_FW_DIR "/csr8811.psr",
