@@ -21,6 +21,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libssl-dev libelf-dev u-boot-tools device-tree-compiler kmod \
         # flash images (UBI/UBIFS)
         mtd-utils \
+        # installer image (tools/release/make-upt.sh)
+        genisoimage \
         # host-side build and tests of the player core
         cmake ninja-build pkg-config libsdl2-dev \
         # USB-boot host tool (jztool-style)
