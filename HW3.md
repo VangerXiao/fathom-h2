@@ -90,13 +90,17 @@ the Ingenic USB boot mode (`jztool`).
 - `.../0044-...`: `ingenic,invert-panel` device-tree property (hw4 sets it,
   hw3/hw2 do not).
 - `.../0045-...`: the hw3 board option and `hifiwalker-h2-hw3.dts` (this
-  branch). Same pins as hw2; GC9308-class panel; no Wi-Fi; Bluetooth left
-  off (see below).
+  branch). Same pins as hw2; GC9308-class panel; no Wi-Fi; UART0 enabled for
+  the CSR8811 Bluetooth bring-up (see below).
 - `buildroot/external/board/h2/linux-hw3.fragment` and
   `buildroot/external/configs/fathom_h2_hw3_defconfig`: the hw3 kernel
   configuration.
-- `device/usbrole.c`: a missing TCS1421 CFG0 leaves the port sink-only
-  (correct for hw3 too).
+- `device/usbrole.c`: hw3 keeps TCS1421 CFG1 high (dual role, like the stock
+  firmware; CFG1 low gave no USB gadget on the player).
+- `device/btpower.c` (`fathom-btpower`, in the root filesystem),
+  `buildroot/external/package/bluez-legacy/` (`bccmd` and `hciattach` from
+  BlueZ 5.50, staged to `fathom/bt/usr/sbin` on the card, not in the RAM disk)
+  and `rootfs-overlay/usr/sbin/fathom-bluetooth`: the CSR8811 bring-up.
 
 ## Build
 
@@ -133,10 +137,21 @@ the card; do that before relying on the player.
 
 ## Known limits of this branch
 
-- **Bluetooth is not done.** hw3 has a Qualcomm CSR8811 on UART0 (the stock
-  firmware loads `/etc/csr8811.psr` over BCSP and then attaches HCI at
-  3 Mbaud). That is not the Broadcom serdev part Fathom uses on hw4/hw2, so
-  the hw3 device tree leaves UART0 off and Bluetooth is unavailable for now.
+- **Bluetooth (CSR8811) is work in progress, not working yet.**
+  hw3 has a Qualcomm CSR8811 on UART0 (`/dev/ttyS0`), not the Broadcom part
+  Fathom uses on hw4/hw2. What is in place: UART0 enabled with flow control;
+  `fathom-btpower` switches BT_PWR (PC22) and BT_REG_ON (PC19), so the module
+  is powered only while Bluetooth is on; the bootloader copies the stock
+  system's `/etc/csr8811.psr` to the card as `fathom/firmware/csr8811.psr`;
+  `fathom-bluetooth` (hw3 branch, when that file is on the card) loads
+  crc16/bluetooth/btbcm/hci_uart, runs `bccmd -t h4` to load the PSR, then
+  `hciattach any 3000000`. Findings: the chip answers H4 at 115200 (not BCSP)
+  and `bccmd -t h4 ... psload` did talk to it; the PSR sets
+  PSKEY_UART_BITRATE to 3 Mbaud; after a load the chip stopped answering
+  (HCI Reset timed out at 3 Mbaud) and a device reboot does not reset it while
+  powered. Still to sort out: the power-cycle/baud handshake after psload,
+  then BlueZ/bluealsa and audio through it. Until then keep Settings >
+  Bluetooth off.
 - **No Wi-Fi.** hw3 has no Wi-Fi module.
 - **USB-C role on hw3 is CFG1-only DRP, kept high** (CFG1=0 gave no USB
   gadget on the player). The gadget side (drive, network, serial, USB DAC

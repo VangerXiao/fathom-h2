@@ -55,8 +55,13 @@ unload() {
 # H4 at 3 Mbaud after it (as the stock firmware's bt_init does).
 csr_on() {
     load || { say "can't load its driver (from $MODS)"; csr_off; return 1; }
+    # power BT_PWR (PC22) and release BT_REG_ON (PC19); the helper keeps the
+    # lines and drops them when "off" kills it
+    /usr/sbin/fathom-btpower off 2>/dev/null
+    /usr/sbin/fathom-btpower on > /tmp/btpower.log 2>&1 &
+    sleep 1
     if [ -f $CSR ]; then
-        $CSR_BIN/bccmd -t h4 -d /dev/ttyS0 -b 115200 psload -r $CSR > /tmp/bccmd.log 2>&1 ||
+        timeout 40 $CSR_BIN/bccmd -t h4 -d /dev/ttyS0 -b 115200 psload -r $CSR > /tmp/bccmd.log 2>&1 ||
             say "bccmd couldn't load $CSR"
     else
         say "no CSR8811 patch at $CSR: starting without it"
@@ -74,6 +79,7 @@ csr_on() {
 }
 csr_off() {
     killall hciattach 2>/dev/null
+    /usr/sbin/fathom-btpower off 2>/dev/null
     for m in rfcomm hci_uart btbcm bluetooth crc16; do
         grep -q "^$m " $PROCMODS 2>/dev/null && rmmod $m 2>/dev/null
     done

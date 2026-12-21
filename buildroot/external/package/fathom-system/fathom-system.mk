@@ -33,11 +33,14 @@ define FATHOM_SYSTEM_BUILD_CMDS
 		-o $(@D)/fathom-cardout $(@D)/cardout.c
 	$(TARGET_CC) $(TARGET_CFLAGS) -Os -Wall -Wextra -shared -fPIC $(TARGET_LDFLAGS) \
 		-o $(@D)/fathom-nocache.so $(@D)/nocache.c
+	$(TARGET_CC) $(TARGET_CFLAGS) -Os -Wall -Wextra $(TARGET_LDFLAGS) \
+		-o $(@D)/fathom-btpower $(@D)/btpower.c
 endef
 
 define FATHOM_SYSTEM_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/fathom-usbrole $(TARGET_DIR)/usr/sbin/fathom-usbrole
 	$(INSTALL) -D -m 0755 $(@D)/fathom-cardout $(TARGET_DIR)/usr/sbin/fathom-cardout
+	$(INSTALL) -D -m 0755 $(@D)/fathom-btpower $(TARGET_DIR)/usr/sbin/fathom-btpower
 endef
 
 define FATHOM_SYSTEM_INSTALL_IMAGES_CMDS
