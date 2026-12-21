@@ -2,8 +2,9 @@
 # Fathom H2, hardware revision 3 (stock firmware V1.7-V1.8).
 # Applied after linux.fragment, which is written for hardware revision 4.
 # The differences: AXP192 PMU, the hw3 board device tree (GC9308-class panel,
-# no Wi-Fi, CSR8811 Bluetooth brought up from userspace), and an RNDIS USB
-# network function for Windows (see below).
+# no Wi-Fi, CSR8811 Bluetooth brought up from userspace), and the USB network
+# functions (NCM for Windows 11/Linux/macOS, RNDIS for Windows 10) instead of
+# hw4's ECM (see below).
 
 # CONFIG_X1000_HIFIWALKER_H2 is not set
 CONFIG_X1000_HIFIWALKER_H2_HW3=y
@@ -11,8 +12,10 @@ CONFIG_X1000_HIFIWALKER_H2_HW3=y
 # The AXP192 monitor also carries the headphone/line-out detects
 CONFIG_BATTERY_AXP192_RO=y
 
-# USB gadget network: RNDIS instead of hw4's ECM (linux.fragment). Windows has
-# a built-in RNDIS driver and no CDC ECM one, and hw3 has no Wi-Fi, so the
-# computer link is its network. S30usbgadget picks rndis.usb0 on hw3 and keeps
-# ecm.usb0 on hw2/hw4 (macOS does not do RNDIS; Linux supports both).
+# USB gadget network functions. hw3 has no Wi-Fi, so the computer link is its
+# network: S30usbgadget makes ncm.usb0 by default (Windows 11, Linux and macOS
+# have drivers), or rndis.usb0 with fathom.usbnet=rndis on the kernel command
+# line (Windows 10; its IAD function class is set to EF/04/01 there). hw2/hw4
+# keep ecm.usb0.
+CONFIG_USB_CONFIGFS_NCM=y
 CONFIG_USB_CONFIGFS_RNDIS=y

@@ -23,8 +23,10 @@ G=/sys/kernel/config/usb_gadget/fathom
 C=$G/configs/c.1
 A=$G/functions/uac2.0
 K=$G/functions/hid.keys
-# The network function S30usbgadget made: RNDIS on hw3, ECM on hw2/hw4
-NET=$( [ -d $G/functions/rndis.usb0 ] && echo rndis.usb0 || echo ecm.usb0 )
+# The network function S30usbgadget made: NCM or RNDIS on hw3, ECM on hw2/hw4
+if [ -d $G/functions/ncm.usb0 ]; then NET=ncm.usb0
+elif [ -d $G/functions/rndis.usb0 ]; then NET=rndis.usb0
+else NET=ecm.usb0; fi
 
 say() { echo "usbgadget: $1"; }
 

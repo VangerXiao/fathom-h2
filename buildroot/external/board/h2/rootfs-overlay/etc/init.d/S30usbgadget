@@ -4,12 +4,16 @@
 #
 # What the H2 is to a computer (a configfs gadget, one configuration):
 #   acm.GS0         serial console, ttyGS0
-#   rndis.usb0      network (hw3): the H2 is 10.42.0.1 (S40usbnet); fixed MACs,
-#                   so the computer keeps one interface. RNDIS, because Windows
-#                   has a built-in driver for it (CDC ECM has none) and hw3 has
-#                   no Wi-Fi; Linux supports it too.
-#   ecm.usb0        network (hw2/hw4): the same, as CDC ECM (native on Linux and
-#                   macOS; Windows has no driver for it).
+#   ncm.usb0        network (hw3): the H2 is 10.42.0.1 (S40usbnet); fixed MACs,
+#                   so the computer keeps one interface. NCM: Windows 11, Linux
+#                   and macOS have drivers for it. Windows 10 does not: the
+#                   kernel command line option fathom.usbnet=rndis (or ecm)
+#                   picks another function. RNDIS works on Windows but not
+#                   macOS; ECM on Linux/macOS but not Windows.
+#   rndis.usb0      network (hw3 with fathom.usbnet=rndis): its IAD function
+#                   class is set to EF/04/01 below, or Windows takes it for CDC
+#                   ECM and has no driver for it.
+#   ecm.usb0        network (hw2/hw4, or fathom.usbnet=ecm): as before.
 #   mass_storage.0  a USB drive with no medium: USB drive mode lends it the
 #                   microSD card (fathom-usbdisk)
 
@@ -22,20 +26,29 @@ start)
     # here, an eighth of a second of every start.)
     [ -d /sys/kernel/config/usb_gadget ] || mount -t configfs none /sys/kernel/config
     [ -d $G ] && exit 0
-    # The board: hw3 uses RNDIS (see above), hw2/hw4 keep ECM. The device
-    # tree's compatible string says which, as it does for fathom-usbrole.
+    # The network function: NCM on hw3, ECM on hw2/hw4. The device tree's
+    # compatible string says which board, as it does for fathom-usbrole.
+    # fathom.usbnet=ncm|rndis|ecm on the kernel command line overrides it.
     NET=ecm.usb0
     for f in /proc/device-tree/compatible /sys/firmware/devicetree/base/compatible; do
         if [ -r "$f" ] && tr '\0' '\n' < "$f" 2>/dev/null | grep -q 'h2-hw3'; then
-            NET=rndis.usb0
+            NET=ncm.usb0
         fi
     done
+    case " $(cat /proc/cmdline 2>/dev/null) " in
+    *" fathom.usbnet=ncm "*)   NET=ncm.usb0 ;;
+    *" fathom.usbnet=rndis "*) NET=rndis.usb0 ;;
+    *" fathom.usbnet=ecm "*)   NET=ecm.usb0 ;;
+    esac
     mkdir $G $G/strings/0x409 $G/configs/c.1 $G/configs/c.1/strings/0x409 \
           $G/functions/acm.GS0 $G/functions/mass_storage.0 || exit 1
-    if [ $NET = rndis.usb0 ] && mkdir $G/functions/rndis.usb0 2>/dev/null; then
-        :
-    else
-        NET=ecm.usb0
+    case $NET in
+    ncm.usb0)   mkdir $G/functions/ncm.usb0 2>/dev/null || NET=rndis.usb0 ;;
+    esac
+    case $NET in
+    rndis.usb0) mkdir $G/functions/rndis.usb0 2>/dev/null || NET=ecm.usb0 ;;
+    esac
+    if [ $NET = ecm.usb0 ]; then
         mkdir $G/functions/ecm.usb0 || exit 1
     fi
     cd $G || exit 1
