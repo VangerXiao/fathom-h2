@@ -16,7 +16,7 @@ repository), which this branch also carries.
 | LCD power | none (PB14 is headphone detect) | PB14, active high | PB14 |
 | Bluetooth `BT_REG_ON` | PC18 | PC19 | PC19 |
 | Bluetooth module | Broadcom CYW43438 | **Qualcomm CSR8811** (`/etc/csr8811.psr`) | BCM (per PR #13) |
-| USB-C controller | TCS1421 CFG1:CFG0 (PB30, PD5) | **TCS1421 CFG1 only (PB30)** | CFG1 only |
+| USB-C controller | TCS1421 CFG1:CFG0 (PB30, PD5) | **TCS1421 CFG1 only (PB30); CFG1=1 is DRP** | CFG1 only |
 | Panel | GC9308 (or ILI9342C on F20 v3.6) | **GC9308-class** (GC9A01-like init, inverted) | ILI9342C, positive |
 | Wi-Fi | BCM43438 on SDIO (MSC1) | **none** | none (disabled) |
 | Headphone / line-out detect | PB14 / PB22 | AXP192 GPIO0 / GPIO1 | AXP192 GPIO0 / GPIO1 |
@@ -34,10 +34,16 @@ PB5/PB6/PB8/PB9/PB12/PB15/PB21).
 ### USB-C
 
 hw3's TCS1421 has only CFG1 (PB30, GPIO 62); there is no CFG0 (`PD5` is the
-Back key). CFG1 low selects the UFP (sink) role, which is also what the stock
-firmware requests. A USB-C to USB-C cable therefore works as a sink (charging
-and a data connection to a computer). The port cannot be switched to host, so
-there is no USB DAC input and no 5 V output, exactly as on hw2.
+Back key). CFG1 is the role select on this board: 0 = sink only (what
+Rockbox's hw1-hw3 code leaves it at), 1 = DRP (dual role). The stock firmware
+leaves CFG1 high, and its dmesg shows the dwc2 OTG ID pin switching from host
+to peripheral when a cable is attached (`ID PIN CHANGED! init DWC as A_HOST`
+then `init DWC core as B_PERIPHERAL`); the 5 V switch `USB_DRVVBUS` (PB25) is
+present too. So hw3 is dual-role, not sink-only: a USB-C to USB-C cable works
+(charging and a data connection to a computer), and the port can also act as
+host for a USB DAC. `fathom-usbrole` drives CFG1 for hw3 (0 = sink, 1 = DRP);
+hw2, which lacks CFG0 too but has not been shown to do DRP, keeps the
+sink-only path from PR #13.
 
 ### Display
 
@@ -90,14 +96,19 @@ the Ingenic USB boot mode (`jztool`).
 
 ## Build
 
-The project's Docker build, with the hw3 knobs:
+The project's Docker build, using the hw3 helper (it sets the three knobs):
 
 ```sh
-docker/run.sh sh -c 'FATHOM_DEFCONFIG=fathom_h2_hw3_defconfig buildroot/build.sh'
-docker/run.sh sh -c 'H2_BOOTLOADER_TARGET=erosqnative_v3 bootloader/build.sh'
-docker/run.sh sh -c 'UPT_MODEL=erosq tools/release/make-upt.sh \
-    build/bootloader/bootloader.erosq build/bootloader/fathom-hw3-install.upt'
+sh build-hw3.sh all        # rootfs + kernel, bootloader, installer UPT
+# or one step at a time:
+sh build-hw3.sh rootfs
+sh build-hw3.sh bootloader
+sh build-hw3.sh installer
 ```
+
+Run it inside the project's container, e.g. `docker/run.sh sh build-hw3.sh
+rootfs`. The knobs are `FATHOM_DEFCONFIG=fathom_h2_hw3_defconfig`,
+`H2_BOOTLOADER_TARGET=erosqnative_v3` and `UPT_MODEL=erosq`.
 
 `erosqnative_v3` is Rockbox's bootloader target for hw3 (hw2 uses
 `erosqnative`; hw4 uses `erosqnative_v4`). The SD files are in
@@ -123,8 +134,9 @@ the card; do that before relying on the player.
   3 Mbaud). That is not the Broadcom serdev part Fathom uses on hw4/hw2, so
   the hw3 device tree leaves UART0 off and Bluetooth is unavailable for now.
 - **No Wi-Fi.** hw3 has no Wi-Fi module.
-- **USB is peripheral only** (TCS1421 CFG1 only): no USB DAC input, no 5 V
-  out; the gadget side (drive, network, serial, USB DAC device) works.
+- **USB-C role on hw3 is CFG1-only DRP.** Host mode (USB DAC input, 5 V out)
+  uses CFG1=1 like the stock firmware; it still has to be tested on the
+  player. The gadget side (drive, network, serial, USB DAC device) works.
 - The AXP192 has no fuel gauge; capacity comes from the Rockbox open-circuit
   voltage curve and sags under load.
 - Display: GC9308-class panel with the GC9308 init; if colours or orientation

@@ -31,8 +31,9 @@ diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/d
 + * Hardware revision 3 is the H2 sold with stock firmware V1.7 to V1.8 (AIGO
 + * Eros Q V2.1, Surfans F20 V3.0-V3.3). Like revision 2 it has the AXP192 at
 + * the same address, Power on PB7, Back on PD5, the LCD power switch on PB14
-+ * and the USB-C controller wired with TCS1421 CFG1 only (a sink, no USB
-+ * host). Its panel is the GC9308-class display of this revision (GC9A01-like
++ * and the USB-C controller wired with TCS1421 CFG1 only (CFG1=1 selects DRP,
++ * which the stock firmware leaves on; CFG1=0 is sink only). Its panel is the
++ * GC9308-class display of this revision (GC9A01-like
 + * init, inverted), it has no Wi-Fi, and its Bluetooth module is a Qualcomm
 + * CSR8811 instead of the hw4 Broadcom part.
 + *
@@ -236,6 +237,19 @@ diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/d
 +		regulator-always-on;
 +	};
 +
++	/*
++	 * 5 V out on the USB-C port, for bus-powered USB DACs (stock:
++	 * USB_DRVVBUS on PB25, active high; dwc2 turns it on only as the host).
++	 */
++	usb_vbus: regulator-usb-vbus {
++		compatible = "regulator-fixed";
++		regulator-name = "usb-vbus";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpio = <&gpb 25 GPIO_ACTIVE_HIGH>;	/* USB_DRVVBUS */
++		enable-active-high;
++	};
++
 +	/* Bluetooth module power (stock BT_PWR), on only while Bluetooth is */
 +	bt_vbat: regulator-bt {
 +		compatible = "regulator-fixed";
@@ -285,13 +299,17 @@ diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/d
 +};
 +
 +/*
-+ * hw3's TCS1421 has only CFG1 (PB30), left low by the bootloader: the port
-+ * is a sink. No USB host (no USB DAC, no 5 V out), so peripheral only. The
-+ * USB gadget (drive, network, serial, DAC) works as on the other revisions.
++ * hw3's TCS1421 has only CFG1 (PB30): CFG1=1 selects DRP (the stock firmware
++ * leaves it high and its dwc2 sees the OTG ID pin switch from host to
++ * peripheral), CFG1=0 is sink only (what Rockbox leaves on hw1-hw3). The ID
++ * pin is read by the PHY, as on hw4; fathom-usbrole drives CFG1. Both roles:
++ * device when a computer or charger is attached, host for a USB DAC while in
++ * DRP. Five-volt output is USB_DRVVBUS (PB25).
 + */
 +&otg {
 +	status = "okay";
-+	dr_mode = "peripheral";
++	dr_mode = "otg";
++	vbus-supply = <&usb_vbus>;
 +};
 +
 +/* Hardware RNG */

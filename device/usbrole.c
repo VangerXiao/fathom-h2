@@ -232,10 +232,31 @@ static void audio_driver_unload(void)
     say("%s", "USB audio driver unloaded");
 }
 
+/* The hw3 board has only CFG1; its compatible string tells it apart from
+ * hw2, which also lacks CFG0 but has not been shown to do DRP with CFG1. */
+static int board_is_hw3(void)
+{
+    static const char *paths[] = {
+        "/proc/device-tree/compatible",
+        "/sys/firmware/devicetree/base/compatible",
+    };
+    char buf[256];
+    for (int i = 0; i < 2; i++) {
+        int fd = open(paths[i], O_RDONLY);
+        if (fd < 0) continue;
+        ssize_t n = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (n <= 0) continue;
+        buf[n] = 0;
+        return strstr(buf, "h2-hw3") != NULL;
+    }
+    return 0;
+}
+
 static void set_drp(int on)
 {
     gpio_line_set(g_cfg1, on);
-    gpio_line_set(g_cfg0, on);
+    if (g_cfg0 >= 0) gpio_line_set(g_cfg0, on);
     say("%s", on ? "dual role (looking for a USB DAC)" : "sink only");
     if (!on) audio_driver_unload();
 }
@@ -404,10 +425,17 @@ int main(void)
         return 1;
     }
     if (g_cfg0 < 0) {
-        /* hw2 (stock V1.4-V1.6): PD5 is the Back key; the TCS1421 has only
-         * CFG1 there, so the port is a sink. Keep watching the card. */
-        g_sink_only = 1;
-        say("%s", "no TCS1421 CFG0 (hw2): sink only");
+        /* PD5 is the Back key here: the TCS1421 has only CFG1. On hw3
+         * (stock V1.7-V1.8) CFG1 is the role select (0 sink, 1 DRP; the
+         * stock firmware leaves it high), so the state machine below works
+         * with that one pin. On hw2 (stock V1.4-V1.6) the extra pin is not
+         * available, so the port is left a sink. */
+        if (board_is_hw3()) {
+            say("%s", "no TCS1421 CFG0 (hw3): CFG1 alone selects sink/DRP");
+        } else {
+            g_sink_only = 1;
+            say("%s", "no TCS1421 CFG0 (hw2): sink only");
+        }
     }
     find_vbus_regulator();
     if (!g_vbus_state[0]) say("%s", "no usb-vbus regulator: host detection off");
