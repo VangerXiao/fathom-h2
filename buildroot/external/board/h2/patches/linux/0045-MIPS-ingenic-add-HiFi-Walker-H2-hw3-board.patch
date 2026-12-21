@@ -22,7 +22,7 @@ diff -Naur a/arch/mips/boot/dts/ingenic/Makefile b/arch/mips/boot/dts/ingenic/Ma
 diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts
 --- a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts
 +++ b/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts
-@@ -0,0 +1,407 @@
+@@ -0,0 +1,434 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * HiFi Walker H2 digital audio player (AIGO Eros Q family, hardware rev 3):
@@ -250,7 +250,11 @@ diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/d
 +		enable-active-high;
 +	};
 +
-+	/* Bluetooth module power (stock BT_PWR), on only while Bluetooth is */
++	/*
++	 * Bluetooth module power (stock BT_PWR). hw3's module is a CSR8811 with
++	 * no hci_bcm driver to switch vbat: userspace brings it up on UART0, so
++	 * it stays powered (the stock firmware also turns BT_PWR on at boot).
++	 */
 +	bt_vbat: regulator-bt {
 +		compatible = "regulator-fixed";
 +		regulator-name = "bt-vbat";
@@ -259,6 +263,7 @@ diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/d
 +		gpio = <&gpc 22 GPIO_ACTIVE_HIGH>;	/* BT_PWR */
 +		enable-active-high;
 +		startup-delay-us = <10000>;
++		regulator-always-on;
 +	};
 +
 +};
@@ -318,13 +323,29 @@ diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/d
 +};
 +
 +/*
-+ * Bluetooth: hw3 carries a Qualcomm CSR8811 on UART0 (the stock firmware
-+ * loads /etc/csr8811.psr over BCSP, then attaches HCI at 3 Mbaud). That is
-+ * not the hw4/hw3 Broadcom serdev part, so the node is left out and the BT
-+ * module stays off until the CSR bring-up is ported.
++ * Bluetooth: hw3 carries a Qualcomm CSR8811 on UART0 with flow control (stock
++ * /dev/ttyS0). It has no kernel serdev driver: userspace attaches it (bccmd
++ * loads the stock system's csr8811.psr over BCSP, then hciattach attaches H4
++ * at 3 Mbaud), so there is no bluetooth child node here.
 + */
 +&uart0 {
-+	status = "disabled";
++	pinctrl-names = "default";
++	pinctrl-0 = <&pins_uart0>;
++	uart-has-rtscts;
++	status = "okay";
++};
++
++/*
++ * BT_REG_ON (PC19, active high; stock "bt_reg_on"): nothing in the kernel
++ * switches it for the CSR8811, so it is held high.
++ */
++&gpc {
++	bt-reg-on-hog {
++		gpio-hog;
++		gpios = <19 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "bt_reg_on";
++	};
 +};
 +
 +&rtc {
@@ -422,6 +443,12 @@ diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/d
 +		bias-disable;
 +	};
 +
++
++	pins_uart0: uart0 {
++		function = "uart0";
++		groups = "uart0-data", "uart0-hwflow";
++		bias-disable;
++	};
 +
 +	pins_msc0: msc0 {
 +		function = "mmc0";
