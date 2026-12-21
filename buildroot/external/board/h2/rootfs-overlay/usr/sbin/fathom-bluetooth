@@ -80,6 +80,7 @@ csr_on() {
 csr_off() {
     killall hciattach 2>/dev/null
     /usr/sbin/fathom-btpower off 2>/dev/null
+    sleep 0.3              # (let hciattach's tty close before rmmod: hci_uart is held by it)
     for m in rfcomm hci_uart btbcm bluetooth crc16; do
         grep -q "^$m " $PROCMODS 2>/dev/null && rmmod $m 2>/dev/null
     done

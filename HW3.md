@@ -140,18 +140,24 @@ the card; do that before relying on the player.
 - **Bluetooth (CSR8811) is work in progress, not working yet.**
   hw3 has a Qualcomm CSR8811 on UART0 (`/dev/ttyS0`), not the Broadcom part
   Fathom uses on hw4/hw2. What is in place: UART0 enabled with flow control;
-  `fathom-btpower` switches BT_PWR (PC22) and BT_REG_ON (PC19), so the module
-  is powered only while Bluetooth is on; the bootloader copies the stock
-  system's `/etc/csr8811.psr` to the card as `fathom/firmware/csr8811.psr`;
-  `fathom-bluetooth` (hw3 branch, when that file is on the card) loads
-  crc16/bluetooth/btbcm/hci_uart, runs `bccmd -t h4` to load the PSR, then
-  `hciattach any 3000000`. Findings: the chip answers H4 at 115200 (not BCSP)
-  and `bccmd -t h4 ... psload` did talk to it; the PSR sets
-  PSKEY_UART_BITRATE to 3 Mbaud; after a load the chip stopped answering
-  (HCI Reset timed out at 3 Mbaud) and a device reboot does not reset it while
-  powered. Still to sort out: the power-cycle/baud handshake after psload,
-  then BlueZ/bluealsa and audio through it. Until then keep Settings >
-  Bluetooth off.
+  `fathom-btpower` (root filesystem, from `device/btpower.c`) switches BT_PWR
+  (PC22) and BT_REG_ON (PC19), so the module is powered only while Bluetooth
+  is on; the bootloader copies the stock system's `/etc/csr8811.psr` to the
+  card as `fathom/firmware/csr8811.psr`; `fathom-bluetooth` (hw3 branch, when
+  that file is on the card) loads crc16/bluetooth/btbcm/hci_uart, runs
+  `bccmd -t h4` (BlueZ 5.50's bccmd, on the card) to load the PSR, whose
+  PSKEY_UART_BITRATE (&01ea) is 3 Mbaud, then `hciattach any 3000000`.
+  Findings: with the module powered from boot for a while, `bccmd -t h4 ...
+  psload` did talk to the chip at 115200 (H4, not BCSP; the stock firmware's
+  `bccmd -t bcsp` timed out here); after a clean power-on through
+  `fathom-btpower` the chip did not answer at 115200 or 3 Mbaud (HCI Reset
+  timed out, the UART flow-control line stayed deasserted), and enabling the
+  RTC 32 kHz output by hand did not work (its CKPCR register would not take a
+  value). Still to sort out: the chip's power-on/reset and 32 kHz sleep clock
+  (PB26 "rtc32k", which hw4's hci_bcm enables through the RTC's clk32k), the
+  psload/baud handshake, then BlueZ/bluealsa and audio. Keep Settings >
+  Bluetooth off until then (an enabled Bluetooth makes Fathom retry the
+  bring-up).
 - **No Wi-Fi.** hw3 has no Wi-Fi module.
 - **USB-C role on hw3 is CFG1-only DRP, kept high** (CFG1=0 gave no USB
   gadget on the player). The gadget side (drive, network, serial, USB DAC
