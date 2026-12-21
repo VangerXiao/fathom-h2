@@ -137,27 +137,32 @@ the card; do that before relying on the player.
 
 ## Known limits of this branch
 
-- **Bluetooth (CSR8811) is work in progress, not working yet.**
-  hw3 has a Qualcomm CSR8811 on UART0 (`/dev/ttyS0`), not the Broadcom part
-  Fathom uses on hw4/hw2. What is in place: UART0 enabled with flow control;
-  `fathom-btpower` (root filesystem, from `device/btpower.c`) switches BT_PWR
-  (PC22) and BT_REG_ON (PC19), so the module is powered only while Bluetooth
-  is on; the bootloader copies the stock system's `/etc/csr8811.psr` to the
-  card as `fathom/firmware/csr8811.psr`; `fathom-bluetooth` (hw3 branch, when
-  that file is on the card) loads crc16/bluetooth/btbcm/hci_uart, runs
-  `bccmd -t h4` (BlueZ 5.50's bccmd, on the card) to load the PSR, whose
-  PSKEY_UART_BITRATE (&01ea) is 3 Mbaud, then `hciattach any 3000000`.
-  Findings: with the module powered from boot for a while, `bccmd -t h4 ...
-  psload` did talk to the chip at 115200 (H4, not BCSP; the stock firmware's
-  `bccmd -t bcsp` timed out here); after a clean power-on through
-  `fathom-btpower` the chip did not answer at 115200 or 3 Mbaud (HCI Reset
-  timed out, the UART flow-control line stayed deasserted), and enabling the
-  RTC 32 kHz output by hand did not work (its CKPCR register would not take a
-  value). Still to sort out: the chip's power-on/reset and 32 kHz sleep clock
-  (PB26 "rtc32k", which hw4's hci_bcm enables through the RTC's clk32k), the
-  psload/baud handshake, then BlueZ/bluealsa and audio. Keep Settings >
-  Bluetooth off until then (an enabled Bluetooth makes Fathom retry the
-  bring-up).
+- **Bluetooth (CSR8811): controller and scan work at 1.5 Mbaud; A2DP audio
+  still to be tried with headphones.** hw3 has a Qualcomm CSR8811 on UART0
+  (`/dev/ttyS0`), not the Broadcom part Fathom uses on hw4/hw2. What is in
+  place:
+  - `fathom-btpower` (root filesystem, `device/btpower.c`) drives BT_PWR
+    (PC22) and BT_REG_ON (PC19), so the module is powered only while
+    Bluetooth is on.
+  - The bootloader copies the stock system's `/etc/csr8811.psr` to the card as
+    `fathom/firmware/csr8811.psr`.
+  - `fathom-bluetooth` (hw3 branch, when that file is on the card) brings it
+    up: the chip boots in BCSP at 115200, so it runs `bccmd -t bcsp ... psload
+    -r` with a copy of the PSR whose `&01ea` (PSKEY_UART_BITRATE) is changed
+    from 3 Mbaud to 1.5 Mbaud. This SoC's UART0 is clocked at 24 MHz and a
+    16550 divides by 16, so 1.5 Mbaud is its maximum (the rate hw4's Broadcom
+    runs at); 3 Mbaud, which the stock firmware uses, cannot be generated.
+    bccmd's warm reset brings the chip up in H4 (`&01f9`), then `hciattach
+    any 1500000` attaches it and hci0 appears with the PSR's address
+    (`42:54:30:00:31:ae`).
+  - `bccmd` and `hciattach` are BlueZ 5.50's (the `bluez-legacy` package), on
+    the card in `fathom/bt/usr/sbin`. The single `Frame reassembly failed`
+    line the kernel logs at attach is the line settling; HCI Reset then goes
+    through.
+  Verified with the stack started by hand: `bluetoothctl show` reports the
+  controller (CSR, Powered: yes) and a scan finds nearby devices. Starting it
+  from Fathom's Settings > Bluetooth, pairing with headphones and A2DP/AVRCP
+  playback are the next things to try.
 - **No Wi-Fi.** hw3 has no Wi-Fi module.
 - **USB-C role on hw3 is CFG1-only DRP, kept high** (CFG1=0 gave no USB
   gadget on the player). The gadget side (drive, network, serial, USB DAC
