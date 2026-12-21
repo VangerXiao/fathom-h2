@@ -6,17 +6,13 @@
  * Out of main.c, where it stood. */
 #include "main_int.h"
 
-/* The network can be used: Wi-Fi has an address (on hw3 without Wi-Fi
- * hardware: the "Wi-Fi" switch is the USB link's, and wifi_connected() says
- * whether usb0 has a computer attached), or (on the bench, over USB) a proxy
- * is set: http_proxy=http://10.42.0.2:PORT. */
+/* The network can be used: Wi-Fi has an address, or (on the bench, over USB)
+ * a proxy is set: http_proxy=http://10.42.0.2:PORT. */
 int net_up(void) { return wifi_connected() || getenv("http_proxy") != NULL; }
 
 /* Why it can't, for what was asked while it couldn't */
 const char *net_why(void)
 {
-    if (wifi_usb_mode())
-        return wifi_on() ? "Connect the USB cable to a computer" : "Network is off: Settings > Wi-Fi";
     return !wifi_on() ? "Wi-Fi is off: Settings > Wi-Fi" : "Not connected yet: Settings > Wi-Fi";
 }
 
@@ -24,7 +20,6 @@ const char *net_why(void)
 void wifi_poll(lv_timer_t *t)
 {
     (void)t;
-    wifi_usb_poll();                 /* (USB network mode: the cable came or went) */
     static unsigned seen;
     unsigned s = wifi_seq();
     if (s == seen) return;
@@ -93,23 +88,12 @@ void hook_ssh_do(int what)
  * clock, when NTP (fathom-ntp) or an HTTPS answer has just set it, is kept
  * for the next start. */
 static int g_share_rescan;
-static int g_usb_ntp_was;            /* the USB link was up at the last look */
-
-/* NTP over the USB link: the udhcpc hook runs for wlan0's leases; USB has no
- * DHCP client here (the H2 is the server), so the link coming up starts the
- * same loop for usb0 (fathom-ntp usb). It exits by itself when the link goes. */
-#define FATHOM_NTP "/usr/share/udhcpc/default.script.d/fathom-ntp"
 
 void net_poll(lv_timer_t *t)
 {
     (void)t;
     static unsigned seen;
-    int up = wifi_connected();
-    share_set_wifi(up);
-    if (wifi_usb_mode()) {
-        if (up && !g_usb_ntp_was) sh_run(FATHOM_NTP " usb >/dev/null 2>&1", NULL, 0);
-        g_usb_ntp_was = up;
-    }
+    share_set_wifi(wifi_connected());
     unsigned s = share_seq();
     if (s != seen) { seen = s; ui_share_changed(); }
     static unsigned ssh_seen;

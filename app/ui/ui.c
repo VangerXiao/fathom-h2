@@ -364,7 +364,7 @@ int list_count(const level_t *l)
     case L_SCROBBLE: return scrobble_count();
     case L_SETTINGS: return (int)(sizeof SETTINGS / sizeof SETTINGS[0]);
     case L_BLUETOOTH: return S.bt_on ? BT_DEV_ROW + S.bt_n : 1;     /* (as last drawn: bt_look) */
-    case L_WIFI: return S.wifi_on ? (S.wifi_st.usb ? 2 : 3 + S.wifi_n) : 1;   /* see wifi_row (USB: switch and link) */
+    case L_WIFI: return S.wifi_on ? 3 + S.wifi_n : 1;   /* see wifi_row */
     case L_WIFI_PASS: return 1;
     case L_SHARE: share_look(); return !S.share_on ? 1 : S.share.state == UI_SHARE_ON ? 7 : 2;   /* on/off, then how to reach it */
     case L_SSH: ssh_look(); return !S.ssh_on ? 1 : S.ssh.state == UI_SSH_ON ? 6 : 2;
@@ -814,7 +814,6 @@ void list_item(const level_t *l, int i, char *main, size_t mn, char *meta, size_
             } else {
                 snprintf(main, mn, "%s", tr(st->state == UI_WIFI_CONNECTING ? "Connecting" : "Not connected"));
                 if (st->state == UI_WIFI_CONNECTING) snprintf(meta, tn, "%.*s", (int)tn - 1, st->ssid);
-                else if (st->usb) snprintf(meta, tn, "%s", tr("Connect USB"));
             }
         } else if (row == WR_SEARCH) {
             snprintf(main, mn, "%s", tr("Search again"));
@@ -839,7 +838,7 @@ void list_item(const level_t *l, int i, char *main, size_t mn, char *meta, size_
             snprintf(main, mn, "Network drive");
             snprintf(meta, tn, "%s", S.share_on && st->state == UI_SHARE_STARTING ? "Starting" : S.share_on ? "On" : "Off");
         } else if (st->state != UI_SHARE_ON) {
-            snprintf(main, mn, "%s", st->state == UI_SHARE_FAILED ? "Couldn't start it" : st->usb ? "Connect the USB cable" : "Waiting for Wi-Fi");
+            snprintf(main, mn, "%s", st->state == UI_SHARE_FAILED ? "Couldn't start it" : "Waiting for Wi-Fi");
         } else if (i == 1) {
             snprintf(main, mn, "Address");
             snprintf(meta, tn, "%s", st->host);
@@ -2420,7 +2419,7 @@ int wifi_ask_if_off(int then)
         if (!waits) wifi_then_arm(then);           /* (then is not WT_NONE here: armed) */
         if (S.hooks.wifi_wake) S.hooks.wifi_wake();
         if (waits) return 2;
-        if (then != WT_RDIR) ui_toast(st.usb ? "Waiting for the USB link" : "Waiting for Wi-Fi", 2500);   /* (the directory's lists say it on a line) */
+        if (then != WT_RDIR) ui_toast("Waiting for Wi-Fi", 2500);   /* (the directory's lists say it on a line) */
         return 2;
     }
     if (S.stack[S.depth - 1].kind == L_WIFI_ASK) return 1;
@@ -2822,12 +2821,9 @@ static void open_selected(void)
         } else if (row == WR_LINK) {
             if (S.wifi_st.state == UI_WIFI_CONNECTED) {
                 char t[80];
-                if (S.wifi_st.usb) snprintf(t, sizeof t, "USB network: %s", S.wifi_st.ip);
-                else {
-                    char dbm[16];
-                    snprintf(dbm, sizeof dbm, "%d", S.wifi_st.dbm);
-                    tr_fill(t, sizeof t, "%s, signal %s dBm", S.wifi_st.ip, dbm);
-                }
+                char dbm[16];
+                snprintf(dbm, sizeof dbm, "%d", S.wifi_st.dbm);
+                tr_fill(t, sizeof t, "%s, signal %s dBm", S.wifi_st.ip, dbm);
                 ui_toast(t, 2500);
             }
         } else if (row == WR_SEARCH) {

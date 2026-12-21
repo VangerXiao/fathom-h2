@@ -9,12 +9,6 @@
 
 int  wifi_available(void);                    /* fathom-wifi, its programs and the firmware are there */
 void wifi_init(int on);                       /* on: start now */
-/* No Wi-Fi hardware (no Broadcom firmware on the card: hw3) but a USB network
- * link: the "Wi-Fi" switch turns the USB network (usb0) on and off instead.
- * wifi_connected() is then true while the switch is on and the computer is
- * attached (usb0 has a carrier). */
-int  wifi_usb_mode(void);
-void wifi_usb_poll(void);                     /* (the polls) usb link state -> UI, when it changes */
 
 /* For ui_hooks_t */
 int  wifi_ui_state(char *busy, size_t cap, ui_wifi_status_t *st);

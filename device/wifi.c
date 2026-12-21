@@ -104,27 +104,6 @@ static int link_up(void)
     return c == '1';
 }
 
-/* usb0 has a link (the computer on the other end of the USB cable is attached
- * and has configured the gadget's network function): the same file read. */
-static int usb_link_up(void)
-{
-    FILE *f = fopen("/sys/class/net/usb0/carrier", "re");
-    int c = f ? fgetc(f) : 0;
-    if (f) fclose(f);
-    return c == '1';
-}
-
-/* No Wi-Fi hardware on this player - its Broadcom firmware is not on the card
- * (hw3 has none, only the CSR8811 Bluetooth patch; hw4 copies it, hw2 does
- * not) - but a USB network link (usb0). The "Wi-Fi" switch is then the USB
- * network's: S40usbnet / fathom-usbnet give usb0 its address (10.42.0.1) and
- * udhcpd, and turning the switch on runs fathom-usbnet on again. */
-int wifi_usb_mode(void)
-{
-    return access("/mnt/sd/fathom/firmware/brcm/brcmfmac43430-sdio.bin", F_OK) != 0 &&
-           access("/sys/class/net/usb0", F_OK) == 0;
-}
-
 static struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -1119,7 +1098,6 @@ static void *worker(void *arg)
 
 int wifi_available(void)
 {
-    if (wifi_usb_mode()) return 1;               /* (the "Wi-Fi" switch is the USB network's) */
     return !access(FATHOM_WIFI, X_OK) && !access("/mnt/sd/fathom/wifi/usr/sbin/wpa_supplicant", X_OK);
 }
 
@@ -1136,17 +1114,6 @@ static void request(int cmd, const char *ssid, const char *pass)
 
 void wifi_init(int on)
 {
-    if (wifi_usb_mode()) {
-        /* The "Wi-Fi" switch is the USB network's here: on, fathom-usbnet
-         * makes sure usb0 has its address and udhcpd runs; the link itself
-         * (usb0's carrier) comes and goes with the cable. */
-        pthread_mutex_lock(&W.mu);
-        W.on = on;
-        pthread_mutex_unlock(&W.mu);
-        if (on) sh_run("/usr/sbin/fathom-usbnet on >/dev/null 2>&1", NULL, 0);
-        wifi_usb_poll();
-        return;
-    }
     if (!wifi_available()) return;
     mono_cond_init(&W.cv);
     if (thread_detached(worker, NULL, 0)) return;
@@ -1157,47 +1124,8 @@ void wifi_init(int on)
     W.seq++;
 }
 
-/* USB network mode: the link (usb0's carrier) comes and goes with the cable,
- * and nothing else tells the UI. Called by the polls: the state changed, the
- * UI is told (wifi_seq) and it looks again. */
-void wifi_usb_poll(void)
-{
-    if (!wifi_usb_mode()) return;
-    ui_wifi_status_t st;
-    memset(&st, 0, sizeof st);
-    st.usb = 1;
-    pthread_mutex_lock(&W.mu);
-    int on = W.on;
-    if (on && usb_link_up()) {
-        st.state = UI_WIFI_CONNECTED;
-        snprintf(st.ssid, sizeof st.ssid, "%s", "USB network");
-        snprintf(st.ip, sizeof st.ip, "%s", "10.42.0.1");
-    } else st.state = on ? UI_WIFI_ON : UI_WIFI_OFF;
-    if (memcmp(&st, &W.st, sizeof st) != 0) {
-        W.st = st;
-        W.seq++;
-    }
-    pthread_mutex_unlock(&W.mu);
-}
-
 int wifi_ui_state(char *busy, size_t cap, ui_wifi_status_t *st)
 {
-    if (wifi_usb_mode()) {
-        ui_wifi_status_t s;
-        memset(&s, 0, sizeof s);
-        s.usb = 1;
-        pthread_mutex_lock(&W.mu);
-        int on = W.on;
-        pthread_mutex_unlock(&W.mu);
-        if (on && usb_link_up()) {
-            s.state = UI_WIFI_CONNECTED;
-            snprintf(s.ssid, sizeof s.ssid, "%s", "USB network");
-            snprintf(s.ip, sizeof s.ip, "%s", "10.42.0.1");
-        } else s.state = on ? UI_WIFI_ON : UI_WIFI_OFF;
-        if (busy && cap) busy[0] = '\0';
-        if (st) *st = s;
-        return on;
-    }
     pthread_mutex_lock(&W.mu);
     int on = W.on;
     /* (the notes are only shown: they hold nothing up) */
@@ -1211,7 +1139,6 @@ int wifi_ui_state(char *busy, size_t cap, ui_wifi_status_t *st)
 
 int wifi_ui_networks(ui_wifi_net_t *out, int max)
 {
-    if (wifi_usb_mode()) return 0;
     pthread_mutex_lock(&W.mu);
     int n = W.n_net < max ? W.n_net : max;
     memcpy(out, W.net, (size_t)n * sizeof *out);
@@ -1221,20 +1148,6 @@ int wifi_ui_networks(ui_wifi_net_t *out, int max)
 
 void wifi_ui_do(int what, const char *ssid, const char *password)
 {
-    if (wifi_usb_mode()) {
-        if (what != UI_WIFI_TOGGLE) return;      /* no scanning or joining over USB */
-        pthread_mutex_lock(&W.mu);
-        W.on = !W.on;
-        int on = W.on;
-        snprintf(W.msg, sizeof W.msg, "%s", on ? (usb_link_up() ? "USB network on" : "USB network on: connect the USB cable")
-                                               : "USB network off");
-        W.msg_name[0] = W.msg_more[0] = '\0';
-        W.seq++;
-        pthread_mutex_unlock(&W.mu);
-        if (on) sh_run("/usr/sbin/fathom-usbnet on >/dev/null 2>&1", NULL, 0);
-        wifi_usb_poll();
-        return;
-    }
     pthread_mutex_lock(&W.mu);
     /* (busy: at something, or about to turn off or on, which is what the screen says then) */
     int on = W.on, busy = W.busy[0] != '\0' || soon_locked()[0] != '\0';
@@ -1287,7 +1200,6 @@ void wifi_import(const char *path)
 
 void wifi_wake(void)
 {
-    if (wifi_usb_mode()) return;
     pthread_mutex_lock(&W.mu);
     if (W.on && !W.cmd && W.st.state == UI_WIFI_ON) {   /* (a command waiting stays: it's the user's) */
         W.cmd = CMD_WAKE;
@@ -1321,12 +1233,6 @@ int wifi_on(void)
 
 int wifi_connected(void)
 {
-    if (wifi_usb_mode()) {
-        pthread_mutex_lock(&W.mu);
-        int on = W.on;
-        pthread_mutex_unlock(&W.mu);
-        return on && usb_link_up();
-    }
     pthread_mutex_lock(&W.mu);
     int c = W.st.state == UI_WIFI_CONNECTED;
     pthread_mutex_unlock(&W.mu);

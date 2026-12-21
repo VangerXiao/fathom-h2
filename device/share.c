@@ -22,7 +22,6 @@
 #include "share_room.h"
 #include "shell.h"
 #include "tlscert.h"
-#include "wifi.h"
 #include "core/clock.h"
 #include "core/thread.h"
 
@@ -44,11 +43,6 @@
 #define CERT_CRT     "/mnt/sd/fathom/keys/drive.crt"
 #define QUIET_MS     10000      /* no change for this long: the music folder is looked at again */
 #define BUSY_MS      120000
-
-/* What the computer types to reach the drive: the mDNS name on Wi-Fi; on a
- * player without Wi-Fi hardware (hw3) the USB link's address, where there is
- * no mDNS (so the certificate is made for it and shown with it). */
-static const char *share_host(void) { return wifi_usb_mode() ? "10.42.0.1" : HOST; }
 
 static struct {
     pthread_mutex_t mu;
@@ -113,7 +107,7 @@ static void script_off(void)
 static int start(const char *music, const char *password, int full)
 {
     char qm[600], qp[4 * 64 + 3], c[1000], err[600] = "", fp[24];   /* (a password of 64 bytes, all quotes) */
-    if (tlscert_ensure(CERT_KEY, CERT_CRT, share_host(), fp, sizeof fp)) return -1;
+    if (tlscert_ensure(CERT_KEY, CERT_CRT, HOST, fp, sizeof fp)) return -1;
     pthread_mutex_lock(&S.mu);
     snprintf(S.cert, sizeof S.cert, "%s", fp);
     pthread_mutex_unlock(&S.mu);
@@ -136,9 +130,9 @@ static int start(const char *music, const char *password, int full)
         return -1;
     }
     said(err);
-    if (full) fprintf(stderr, "share: on (https://%s/, certificate %s), uploads refused: under %d MB free on the card\n",
-                      share_host(), fp, SHARE_RESERVE_MB);
-    else fprintf(stderr, "share: on (https://%s/, certificate %s)\n", share_host(), fp);
+    if (full) fprintf(stderr, "share: on (https://" HOST "/, certificate %s), uploads refused: under %d MB free on the card\n",
+                      fp, SHARE_RESERVE_MB);
+    else fprintf(stderr, "share: on (https://" HOST "/, certificate %s)\n", fp);
     return 0;
 }
 
@@ -267,10 +261,8 @@ static void *worker(void *arg)
                 running = 1;
                 looked_at = clock_ms32();
                 log_pos = 0;
-                char ip[16] = "";
-                if (wifi_usb_mode()) if_ip("usb0", ip, sizeof ip);
-                if (!ip[0]) if_ip("wlan0", ip, sizeof ip);
-                if (!ip[0]) if_ip("usb0", ip, sizeof ip);
+                char ip[16];
+                if_ip("wlan0", ip, sizeof ip);
                 pthread_mutex_lock(&S.mu);
                 snprintf(S.ip, sizeof S.ip, "%s", ip);
                 S.seq++;
@@ -332,12 +324,11 @@ int share_ui_state(ui_share_t *st)
     if (st) {
         memset(st, 0, sizeof *st);
         st->state = S.state;
-        snprintf(st->host, sizeof st->host, "%s", share_host());
+        snprintf(st->host, sizeof st->host, "%s", HOST);
         snprintf(st->ip, sizeof st->ip, "%s", S.ip);
         snprintf(st->user, sizeof st->user, "%s", USER);
         snprintf(st->password, sizeof st->password, "%s", S.password);
         snprintf(st->cert, sizeof st->cert, "%s", S.cert);
-        st->usb = wifi_usb_mode();
     }
     pthread_mutex_unlock(&S.mu);
     return on;

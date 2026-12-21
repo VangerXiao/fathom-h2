@@ -490,7 +490,7 @@ void auto_update_poll(void)
         if (r > 0) update_found(tag, 0);
     }
     if (!settings_get_int("update.auto", UI_UPDATE_AUTO_DEFAULT) || g_screen_on || clock_ms32() - g_last_input < AUTO_UPDATE_REST_MS) return;
-    if (!net_up() || share_busy() || updater_busy() || packs_busy() || g_usb_drive || g_relay || g_charge_mode) return;
+    if (!wifi_connected() || share_busy() || updater_busy() || packs_busy() || g_usb_drive || g_relay || g_charge_mode) return;
     player_now_t n = {0};
     if (g_player) player_now(g_player, &n);
     if (n.playing && !usb_powered()) return;

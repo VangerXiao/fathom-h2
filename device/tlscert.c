@@ -134,28 +134,11 @@ static int make(const char *key_path, const char *crt_path, const char *host)
     eku.buf.p = (unsigned char *)MBEDTLS_OID_SERVER_AUTH;
     eku.buf.len = MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH);
     if (mbedtls_x509write_crt_set_ext_key_usage(&w, &eku)) goto out;
-    /* Both names: the mDNS one and the USB link's address (10.42.0.1), so the
-     * certificate matches either way a computer reaches the drive (hw3: only
-     * the address, no mDNS; hw4: the name, and over USB the address too). The
-     * IP goes in as an IP-address SAN; browsers and Windows check that one
-     * when an address is typed in. */
-    static unsigned char ip_san[] = {10, 42, 0, 1};
-    mbedtls_x509_san_list san_dns = {0}, san_ip = {0}, san_host = {0};
-    san_dns.node.type = MBEDTLS_X509_SAN_DNS_NAME;
-    san_dns.node.san.unstructured_name.p = (unsigned char *)"fathom-h2.local";
-    san_dns.node.san.unstructured_name.len = strlen("fathom-h2.local");
-    san_ip.node.type = MBEDTLS_X509_SAN_IP_ADDRESS;
-    san_ip.node.san.unstructured_name.p = ip_san;
-    san_ip.node.san.unstructured_name.len = sizeof ip_san;
-    san_dns.next = &san_ip;
-    mbedtls_x509_san_list *san = &san_dns;
-    if (strcmp(host, "fathom-h2.local") && strcmp(host, "10.42.0.1")) {
-        san_host.node.type = MBEDTLS_X509_SAN_DNS_NAME;
-        san_host.node.san.unstructured_name.p = (unsigned char *)host;
-        san_host.node.san.unstructured_name.len = strlen(host);
-        san_ip.next = &san_host;
-    }
-    if (mbedtls_x509write_crt_set_subject_alternative_name(&w, san)) goto out;
+    mbedtls_x509_san_list san = {0};
+    san.node.type = MBEDTLS_X509_SAN_DNS_NAME;
+    san.node.san.unstructured_name.p = (unsigned char *)host;
+    san.node.san.unstructured_name.len = strlen(host);
+    if (mbedtls_x509write_crt_set_subject_alternative_name(&w, &san)) goto out;
 
     if (mbedtls_pk_write_key_pem(&key, buf, sizeof buf)) goto out;
     /* The old certificate goes before the new key comes: with the key

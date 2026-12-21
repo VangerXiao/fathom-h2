@@ -86,21 +86,17 @@ typedef struct ui_fonts ui_fonts_t;
 /* battery: "L:90% R:90%" for headphones that report it (AirPods), else ""; battery_case "case:75%" or "" */
 typedef struct { char addr[18]; char name[64]; int paired, connected; char battery[24], battery_case[16]; } ui_bt_dev_t;
 enum { UI_BT_TOGGLE, UI_BT_SCAN, UI_BT_PRESS, UI_BT_FORGET, UI_BT_RANGE, UI_BT_REPAIR };
-/* Wi-Fi (Settings > Wi-Fi): the state, a network in range, what to do.
- * usb: this player has no Wi-Fi hardware; the Wi-Fi switch is the USB
- * network's (the H2's usb0, to a computer), and ssid says "USB network". */
+/* Wi-Fi (Settings > Wi-Fi): the state, a network in range, what to do */
 typedef enum { UI_WIFI_OFF, UI_WIFI_ON, UI_WIFI_CONNECTING, UI_WIFI_CONNECTED } ui_wifi_state_t;
-typedef struct { int state; char ssid[33]; char ip[16]; int dbm; int usb; } ui_wifi_status_t;
+typedef struct { int state; char ssid[33]; char ip[16]; int dbm; } ui_wifi_status_t;
 /* secured: 0 open, 1 a password, UI_WIFI_WPA3_ONLY a network that asks for
  * WPA3 (SAE) only, which the H2's Wi-Fi chip can't do: shown, not joined */
 enum { UI_WIFI_WPA3_ONLY = 2 };
 typedef struct { char ssid[33]; int dbm, secured, saved, connected; } ui_wifi_net_t;
 enum { UI_WIFI_TOGGLE, UI_WIFI_SCAN, UI_WIFI_CONNECT, UI_WIFI_FORGET };
-/* The network drive (Settings > Network drive): the music folder over the
- * network (Wi-Fi, or the USB link where the player has no Wi-Fi). usb: the
- * latter: host is 10.42.0.1 then, and "waiting" means the cable. */
+/* The network drive (Settings > Network drive): the music folder over Wi-Fi */
 enum { UI_SHARE_OFF, UI_SHARE_WAITING, UI_SHARE_STARTING, UI_SHARE_ON, UI_SHARE_FAILED };
-typedef struct { int state; char host[32]; char ip[16]; char user[16]; char password[65]; char cert[24]; int usb; } ui_share_t;
+typedef struct { int state; char host[32]; char ip[16]; char user[16]; char password[65]; char cert[24]; } ui_share_t;
 enum { UI_SHARE_TOGGLE, UI_SHARE_NEW_PASSWORD };
 /* SSH (Settings > SSH): root's login over the USB link and Wi-Fi, and SFTP */
 enum { UI_SSH_OFF, UI_SSH_STARTING, UI_SSH_ON, UI_SSH_FAILED };

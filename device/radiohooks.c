@@ -18,7 +18,7 @@ int hook_radio_stations(radio_station_t *out, int max)
     int n = radio_load_list(path, example, out, max);
     /* Your stations shown: their names looked up meanwhile, so the one chosen
      * doesn't wait for DNS (a few hundred ms on the H2, sometimes seconds) */
-    if (net_up()) {
+    if (wifi_connected()) {
         for (int i = 0; i < n && i < 8; i++) dnscache_prefetch_url(out[i].url);
 #ifdef FATHOM_TLS_WRAP
         tls_wrap_warm();             /* and the certificates parsed */
@@ -67,18 +67,14 @@ int hook_podcast_opml(char *path, size_t cap)
     return 0;
 }
 
-/* A station can play once the network has an address (Wi-Fi, or on hw3 the
- * USB link; or, for testing over USB, a proxy is set:
- * http_proxy=http://10.42.0.2:PORT). */
+/* A station can play once Wi-Fi has an address (or, for testing over USB, a
+ * proxy is set: http_proxy=http://10.42.0.2:PORT). */
 int hook_radio_ready(char *why, size_t cap)
 {
     if (net_up()) return 0;
     char busy[32] = "";
     int on = wifi_ui_state(busy, sizeof busy, NULL);   /* (starting: not on yet, but not off either) */
-    if (wifi_usb_mode()) {
-        if (!on && !busy[0]) snprintf(why, cap, "Network is off: Settings > Wi-Fi");
-        else snprintf(why, cap, "Connect the USB cable to a computer");
-    } else if (!wifi_available()) snprintf(why, cap, "The radio needs Wi-Fi");
+    if (!wifi_available()) snprintf(why, cap, "The radio needs Wi-Fi");
     else if (!on && !busy[0]) snprintf(why, cap, "Wi-Fi is off: Settings > Wi-Fi");
     else snprintf(why, cap, "Not connected yet: Settings > Wi-Fi");
     return -1;
@@ -105,7 +101,7 @@ void radio_poll(lv_timer_t *t)
     radiometa_want(s && n.playing && !n.connecting ? s->info : NULL);
     /* a station playing: the ones Next and Previous go to, looked up ahead */
     static const radio_station_t *ahead_of;
-    if (s != ahead_of && net_up()) {   /* (not connected yet: once it is) */
+    if (s != ahead_of && wifi_connected()) {   /* (not connected yet: once it is) */
         ahead_of = s;
         const radio_station_t *first = player_radio_at(g_player, 0);
         int i = s && first ? (int)(s - first) : -1;
