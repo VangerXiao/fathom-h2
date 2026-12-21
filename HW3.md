@@ -49,6 +49,35 @@ ID signal, like the stock firmware) and its state machine only decides whether
 to look for a USB DAC. hw2, which lacks CFG0 too but has not been shown to do
 DRP, keeps the sink-only path from PR #13.
 
+### USB network
+
+hw3 has no Wi-Fi, so the USB link to a computer is its network. Fathom's USB
+gadget carries a network function besides the serial console and USB drive;
+the H2 is `10.42.0.1`, the computer gets `10.42.0.2` from `udhcpd` (no router or
+DNS options, so the computer never routes through the H2).
+
+- hw4/hw2 use **CDC ECM** (`ecm.usb0`), which Linux and macOS have drivers for
+  but Windows does not (Device Manager shows "CDC ECM" with a yellow mark).
+- **hw3 uses CDC NCM** (`ncm.usb0`): Windows 11, Linux and macOS have drivers.
+  Verified on Windows 11 26H2 (build 26300): "UsbNcm Host Device", adapter
+  `以太网 2` gets `10.42.0.2/24`, `ping 10.42.0.1` works and SSH logs in
+  (`ssh root@10.42.0.1`, banner `SSH-2.0-dropbear`, `uname -a` = 6.18.63
+  mips) - SSH is already on (`ssh.on = 1`); the SSH screen shows the `usb0` IP.
+- **RNDIS** (`rndis.usb0`) is kept for Windows 10, selected with
+  `fathom.usbnet=rndis` on the kernel command line (edit `linux_cmdline.txt` on
+  the card; `fathom.usbnet=ecm` selects ECM). Its IAD function class is set to
+  `EF/04/01` so Windows matches it as RNDIS (`rndiscmp.inf`). On the Windows 11
+  26H2 test machine RNDIS bound but failed to start (Code 10, status
+  `0xC0000001`) - the same signature as other reports of newer Windows 11
+  builds with Linux RNDIS gadgets - which is why NCM is the default. RNDIS on
+  Windows 10 itself was not tested.
+- Fathom's own network features are still gated on Wi-Fi (`net_up()`,
+  `share_set_wifi()`): the network drive screen waits for Wi-Fi, the radio
+  says it needs Wi-Fi, and NTP/update checks follow `wlan0`. SSH and SFTP work
+  over the USB link as they are; running `echo <share password> | fathom-share
+  on` by hand needs a certificate the player makes only when it starts the
+  drive from its own screen.
+
 ### Display
 
 hw3 uses the GC9308-class panel introduced with this revision: Rockbox's
@@ -180,9 +209,16 @@ the card; do that before relying on the player.
   off and back on).
 - **No Wi-Fi.** hw3 has no Wi-Fi module.
 - **USB-C role on hw3 is CFG1-only DRP, kept high** (CFG1=0 gave no USB
-  gadget on the player). The gadget side (drive, network, serial, USB DAC
-  device) works; host mode (USB DAC input, 5 V out) still has to be tested
-  with a USB DAC.
+  gadget on the player). Both directions are tested: device against a computer
+  (serial, USB drive, NCM network) and host against a USB DAC. While switching
+  from gadget to host `dwc2` logs a few FIFO-flush timeouts; they do not stop
+  the switch.
+- **Bluetooth DAC (receiver) is not implemented.** Fathom's Bluetooth is A2DP
+  source only (player to headphones/speakers). The stock firmware also receives
+  audio from a phone (the phone sees it as "CSR-BC4", aptX); that needs A2DP
+  sink support and is not in this branch. Bluetooth PAN/network sharing is not
+  enabled either (`CONFIG_BT_BNEP` is off and `fathom-bt` disables BlueZ's
+  `network` plugin).
 - The AXP192 has no fuel gauge; capacity comes from the Rockbox open-circuit
   voltage curve and sags under load.
 - Display: GC9308-class panel with the GC9308 init; if colours or orientation
