@@ -71,34 +71,12 @@ DNS options, so the computer never routes through the H2).
   `0xC0000001`) - the same signature as other reports of newer Windows 11
   builds with Linux RNDIS gadgets - which is why NCM is the default. RNDIS on
   Windows 10 itself was not tested.
-- **Fathom's network is the USB link on hw3.** With no Broadcom Wi-Fi
-  firmware on the card (hw3; hw2 too) and `usb0` there, the Wi-Fi switch is the
-  USB network's (`wifi_usb_mode()`): turning it on runs `fathom-usbnet on`
-  (usb0 `10.42.0.1` + `udhcpd`), and while the computer is attached (usb0 has
-  a carrier) `wifi_connected()`/`net_up()` are true. Turning it off stops radio,
-  the network drive and update/clock checks; `usb0`, SSH and USB drive mode stay
-  up. The Wi-Fi screen shows the switch, then the link as "USB network" with
-  `10.42.0.1` (or "Not connected", "Connect USB"); no scan or network list.
-  - **Network drive over USB works**: with it on, the drive starts at
-    `https://10.42.0.1/` (user `fathom`, the password from settings; the
-    certificate carries CN/SAN `10.42.0.1` and an IP SAN, and `fathom-h2.local`
-    as a DNS name). Tested from Windows 11: WebDAV `PROPFIND /` lists the music
-    folder, a 8.5 MB MP3 downloaded in 6 s (about 1.4 MB/s); the address shown
-    is `10.42.0.1` and no `mdnsd` runs without Wi-Fi.
-  - **Radio, updates and the clock follow the same link**: `net_up()` /
-    `wifi_connected()` are used by radio, packs, scrobbling, automatic update
-    checks, the HTTPS clock and NTP. When the USB link comes up the player
-    starts `fathom-ntp usb` (the loop watches usb0's carrier; it stops when the
-    switch goes off or the cable is out), and the update check and clock ask
-    `api.github.com` over it. Without the computer forwarding or sharing its
-    internet those last ones fail with "no answer" (observed); the network
-    drive and SSH do not need internet.
-  - **Internet on the player** still needs an upstream: the computer sharing
-    its connection (NAT/ICS, or a proxy on `10.42.0.2`; Fathom's `http_proxy`
-    environment hook makes `net_up()` true for radio), an OTG Ethernet adapter
-    (kernel host-side USB net drivers are not built), or Bluetooth PAN (not
-    enabled). The USB link gives the player only the computer's 10.42.0.2
-    address, no gateway or DNS.
+- Fathom's own network features are still gated on Wi-Fi (`net_up()`,
+  `share_set_wifi()`): the network drive screen waits for Wi-Fi, the radio
+  says it needs Wi-Fi, and NTP/update checks follow `wlan0`. SSH and SFTP work
+  over the USB link as they are; running `echo <share password> | fathom-share
+  on` by hand needs a certificate the player makes only when it starts the
+  drive from its own screen.
 
 ### Display
 
@@ -229,9 +207,7 @@ the card; do that before relying on the player.
   not set a mute switch - normal for this DAC and the same on hw4.
 - **Power off works** (AXP192, tested by hand on the device: the player powers
   off and back on).
-- **No Wi-Fi.** hw3 has no Wi-Fi module; the USB link is its network (above).
-  Radio, update checks and the clock therefore need the computer on the other
-  end of the USB cable to share its internet; the network drive and SSH do not.
+- **No Wi-Fi.** hw3 has no Wi-Fi module.
 - **USB-C role on hw3 is CFG1-only DRP, kept high** (CFG1=0 gave no USB
   gadget on the player). Both directions are tested: device against a computer
   (serial, USB drive, NCM network) and host against a USB DAC. While switching
