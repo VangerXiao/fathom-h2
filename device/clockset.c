@@ -90,7 +90,7 @@ static void *https_clock_thread(void *arg)
  * Find stations, covers, podcasts, the update check, a station over https. */
 void before_net(void)
 {
-    if (!netclock_unset() || !wifi_connected()) return;
+    if (!netclock_unset() || !net_up()) return;
     fprintf(stderr, "clock: unset before a secure connection: asking %s first\n", CLOCK_HOST);
     netclock_ensure();
 }
@@ -100,9 +100,10 @@ static void https_clock_poll(void)
     static int last, ticks, asked_up;
     static uint32_t asked_at, up_since;      /* (clock_ms32; 0: never, not up) */
     if (g_https_clock_done || g_https_clock_busy || ++ticks % 10) return;   /* (every 5 s) */
-    /* a fresh install (no clock.last), say: still unset 10 s after Wi-Fi joined,
-     * NTP's first try not answered yet: asked then, once for each joining */
-    int up = wifi_connected();
+    /* a fresh install (no clock.last), say: still unset 10 s after the network
+     * joined, NTP's first try not answered yet: asked then, once for each
+     * joining (Wi-Fi, or on hw3 the USB link) */
+    int up = net_up();
     if (!up) up_since = asked_up = 0;
     else if (!up_since) up_since = clock_ms32() | 1;
     int start = up && !asked_up && netclock_unset() && clock_ms32() - up_since >= 10000;
@@ -122,7 +123,7 @@ static void https_clock_poll(void)
     if (start) asked_up = 1;
     asked_at = clock_ms32() | 1;
     if (ntp) fprintf(stderr, "clock: no answer from NTP (%d): asking %s\n", fails, CLOCK_HOST);
-    else if (start) fprintf(stderr, "clock: unset 10 s after Wi-Fi joined: asking %s\n", CLOCK_HOST);
+    else if (start) fprintf(stderr, "clock: unset 10 s after the network joined: asking %s\n", CLOCK_HOST);
     else fprintf(stderr, "clock: %s, and a connection failed: asking %s\n",
                  netclock_unset() ? "unset" : "not confirmed by the network since the start", CLOCK_HOST);
     g_https_clock_busy = 1;

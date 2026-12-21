@@ -153,6 +153,7 @@ int open_context(void)
     }
     if (l->kind == L_WIFI && !on_np) {        /* Settings > Wi-Fi: forget a saved network, or the one joined (its row at the top) */
         int w, row = wifi_row(l->sel, &w);
+        if (S.wifi_st.usb) return -1;         /* (the USB network can't be forgotten) */
         if (row == WR_LINK && S.wifi_st.state == UI_WIFI_CONNECTED && S.wifi_st.ssid[0])
             snprintf(S.ctx_wifi, sizeof S.ctx_wifi, "%s", S.wifi_st.ssid);
         else if (row == WR_NET && w < S.wifi_n && S.wifi[w].saved)

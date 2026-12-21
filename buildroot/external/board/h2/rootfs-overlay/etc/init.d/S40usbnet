@@ -2,19 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms under GPLv3 section 7: see LICENSE.
 # USB network to the computer: the H2 is 10.42.0.1, the computer gets 10.42.0.2.
-# (The gadget's network function is rndis.usb0 on hw3, for Windows, and
-# ecm.usb0 on hw2/hw4; either makes usb0 on the H2.)
+# (The gadget's network function is ncm.usb0 on hw3, ecm.usb0 on hw2/hw4, or
+# rndis.usb0 with fathom.usbnet=rndis; all make usb0 on the H2.)
 #
 # usb0 is there as soon as S30usbgadget has made the gadget, and then all of
 # this is done before the next script, as it always was. When it isn't (a
 # gadget that failed), the 10 s it's waited for, and what's tried after them
 # all the same, happen in the background: the scripts after this one (the
 # player's among them) used to stand still for those 10 s.
+#
+# The work itself is in fathom-usbnet (the player runs it again when the "Wi-Fi"
+# switch - the USB network's, on a player without Wi-Fi - is turned on).
 up() {
-    ip link set usb0 up
-    ip addr add 10.42.0.1/24 dev usb0
-    touch /tmp/udhcpd.leases
-    udhcpd /etc/udhcpd.conf
+    /usr/sbin/fathom-usbnet on
 }
 
 case "$1" in

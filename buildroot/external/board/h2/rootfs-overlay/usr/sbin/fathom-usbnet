@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms under GPLv3 section 7: see LICENSE.
+#
+# The USB network link: the gadget's network function is usb0 (NCM on hw3,
+# ECM on hw2/hw4); the H2 is 10.42.0.1 and hands the computer 10.42.0.2
+# (udhcpd, no router or DNS options). S40usbnet runs "on" at boot.
+#
+# On a player with no Wi-Fi hardware (hw3) the "Wi-Fi" switch is this link's:
+# turning it on runs "on" again (and the player reports the link as connected
+# while usb0 has a carrier), and turning it off stops the player using it.
+# The link itself stays up either way: SSH and the USB drive run over it too.
+#
+#   fathom-usbnet on       bring usb0 up with its address and udhcpd (idempotent)
+#   fathom-usbnet status   0 while the computer on the other end is attached
+case "$1" in
+on)
+    i=0
+    while [ $i -lt 50 ] && [ ! -e /sys/class/net/usb0 ]; do sleep 0.2; i=$((i + 1)); done
+    [ -e /sys/class/net/usb0 ] || exit 1
+    ip link set usb0 up 2>/dev/null
+    ifconfig usb0 2>/dev/null | grep -q 'inet addr:10\.42\.0\.1' || ip addr add 10.42.0.1/24 dev usb0 2>/dev/null
+    touch /tmp/udhcpd.leases
+    pidof udhcpd >/dev/null 2>&1 || udhcpd /etc/udhcpd.conf
+    ;;
+status)
+    [ "$(cat /sys/class/net/usb0/carrier 2>/dev/null)" = 1 ]
+    ;;
+*)
+    echo "usage: $0 on|status" >&2
+    exit 2
+    ;;
+esac

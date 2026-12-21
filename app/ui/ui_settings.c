@@ -621,9 +621,12 @@ static const char *row_help(const level_t *l)
              : i == 3 ? "AirPods: taking one out pauses, putting it back within 2 minutes plays again." : NULL;
     case L_WIFI:
         switch (wifi_row(i, &w)) {
-        case WR_TOGGLE: return "Turns Wi-Fi on or off. Off saves battery.";
+        case WR_TOGGLE: return S.wifi_st.usb ? "Turns the USB network on or off (this player has no Wi-Fi). The computer on the other end of the USB cable is the network."
+                                             : "Turns Wi-Fi on or off. Off saves battery.";
         case WR_LINK:   /* (joined: <Menu> is the network's menu, Forget) */
-            return S.wifi_st.state == UI_WIFI_CONNECTED ? NULL : "The network you're on. <Play> shows its address and signal.";
+            return S.wifi_st.state == UI_WIFI_CONNECTED ? NULL
+                 : S.wifi_st.usb ? "Connect the USB cable to a computer."
+                 : "The network you're on. <Play> shows its address and signal.";
         case WR_SEARCH: return "Refresh the list of networks.";
         default: return NULL;
         }
@@ -631,7 +634,7 @@ static const char *row_help(const level_t *l)
         if (!S.hooks.share_state) return NULL;
         if (i == 0) return "Turns the network drive on or off.";
         if (S.share.state != UI_SHARE_ON) return NULL;
-        return i == 1 ? "The name to type on your computer to connect."
+        return i == 1 ? (S.share.usb ? "The address to type on your computer to connect." : "The name to type on your computer to connect.")
              : i == 2 ? "Use this IP if you can't connect with the hostname."
              : i == 3 || i == 4 ? "Username and password for the network drive."
              : i == 5 ? "Check it matches when your computer warns about the connection."
