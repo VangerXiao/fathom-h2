@@ -159,10 +159,15 @@ the card; do that before relying on the player.
     the card in `fathom/bt/usr/sbin`. The single `Frame reassembly failed`
     line the kernel logs at attach is the line settling; HCI Reset then goes
     through.
-  Verified with the stack started by hand: `bluetoothctl show` reports the
-  controller (CSR, Powered: yes) and a scan finds nearby devices. Starting it
-  from Fathom's Settings > Bluetooth, pairing with headphones and A2DP/AVRCP
-  playback are the next things to try.
+  Verified through Fathom's own helper: `fathom-bt start` brings the whole
+  stack up (`fathom-bt health` exits 0), `fathom-bt scan 12` finds nearby
+  audio devices, and `fathom-bt stop` shuts it all down again (no daemons,
+  hci0 or modules left; two start/stop cycles in a row were clean). Pairing
+  with headphones, A2DP playback and AVRCP were not tried (no Bluetooth
+  headphones available for the test).
+- **Power off / USB-C DAC host mode not tested on the device.** The AXP192
+  driver registers a power-off handler (`REG 0x32` bit 7); host mode needs a
+  USB-C DAC to try.
 - **No Wi-Fi.** hw3 has no Wi-Fi module.
 - **USB-C role on hw3 is CFG1-only DRP, kept high** (CFG1=0 gave no USB
   gadget on the player). The gadget side (drive, network, serial, USB DAC
