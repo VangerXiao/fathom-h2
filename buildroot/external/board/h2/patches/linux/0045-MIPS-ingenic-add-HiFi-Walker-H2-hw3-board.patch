@@ -22,7 +22,7 @@ diff -Naur a/arch/mips/boot/dts/ingenic/Makefile b/arch/mips/boot/dts/ingenic/Ma
 diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts
 --- a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts
 +++ b/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts
-@@ -0,0 +1,389 @@
+@@ -0,0 +1,407 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * HiFi Walker H2 digital audio player (AIGO Eros Q family, hardware rev 3):
