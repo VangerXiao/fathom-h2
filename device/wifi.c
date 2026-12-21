@@ -1145,7 +1145,6 @@ void wifi_init(int on)
         pthread_mutex_unlock(&W.mu);
         if (on) sh_run("/usr/sbin/fathom-usbnet on >/dev/null 2>&1", NULL, 0);
         wifi_usb_poll();
-        fprintf(stderr, "wifi: usb network %s (set in settings)\n", on ? "on" : "off");
         return;
     }
     if (!wifi_available()) return;
@@ -1175,12 +1174,8 @@ void wifi_usb_poll(void)
         snprintf(st.ip, sizeof st.ip, "%s", "10.42.0.1");
     } else st.state = on ? UI_WIFI_ON : UI_WIFI_OFF;
     if (memcmp(&st, &W.st, sizeof st) != 0) {
-        int was = W.st.state;
         W.st = st;
         W.seq++;
-        if (was != st.state)
-            fprintf(stderr, "wifi: usb network %s\n",
-                    st.state == UI_WIFI_CONNECTED ? "connected (computer attached)" : st.state == UI_WIFI_ON ? "on, no computer" : "off");
     }
     pthread_mutex_unlock(&W.mu);
 }
@@ -1238,7 +1233,6 @@ void wifi_ui_do(int what, const char *ssid, const char *password)
         pthread_mutex_unlock(&W.mu);
         if (on) sh_run("/usr/sbin/fathom-usbnet on >/dev/null 2>&1", NULL, 0);
         wifi_usb_poll();
-        fprintf(stderr, "wifi: usb network %s (switch)\n", on ? "on" : "off");
         return;
     }
     pthread_mutex_lock(&W.mu);
