@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Additional terms under GPLv3 section 7: see LICENSE.
 # USB network to the computer: the H2 is 10.42.0.1, the computer gets 10.42.0.2.
+# (The gadget's network function is rndis.usb0 on hw3, for Windows, and
+# ecm.usb0 on hw2/hw4; either makes usb0 on the H2.)
 #
 # usb0 is there as soon as S30usbgadget has made the gadget, and then all of
 # this is done before the next script, as it always was. When it isn't (a

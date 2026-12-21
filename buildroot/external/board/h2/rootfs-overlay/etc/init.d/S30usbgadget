@@ -4,8 +4,12 @@
 #
 # What the H2 is to a computer (a configfs gadget, one configuration):
 #   acm.GS0         serial console, ttyGS0
-#   ecm.usb0        network: the H2 is 10.42.0.1 (S40usbnet); fixed MACs, so the
-#                   computer keeps one interface
+#   rndis.usb0      network (hw3): the H2 is 10.42.0.1 (S40usbnet); fixed MACs,
+#                   so the computer keeps one interface. RNDIS, because Windows
+#                   has a built-in driver for it (CDC ECM has none) and hw3 has
+#                   no Wi-Fi; Linux supports it too.
+#   ecm.usb0        network (hw2/hw4): the same, as CDC ECM (native on Linux and
+#                   macOS; Windows has no driver for it).
 #   mass_storage.0  a USB drive with no medium: USB drive mode lends it the
 #                   microSD card (fathom-usbdisk)
 
@@ -18,8 +22,23 @@ start)
     # here, an eighth of a second of every start.)
     [ -d /sys/kernel/config/usb_gadget ] || mount -t configfs none /sys/kernel/config
     [ -d $G ] && exit 0
+    # The board: hw3 uses RNDIS (see above), hw2/hw4 keep ECM. The device
+    # tree's compatible string says which, as it does for fathom-usbrole.
+    NET=ecm.usb0
+    for f in /proc/device-tree/compatible /sys/firmware/devicetree/base/compatible; do
+        if [ -r "$f" ] && tr '\0' '\n' < "$f" 2>/dev/null | grep -q 'h2-hw3'; then
+            NET=rndis.usb0
+        fi
+    done
     mkdir $G $G/strings/0x409 $G/configs/c.1 $G/configs/c.1/strings/0x409 \
-          $G/functions/acm.GS0 $G/functions/ecm.usb0 $G/functions/mass_storage.0 && cd $G || exit 1
+          $G/functions/acm.GS0 $G/functions/mass_storage.0 || exit 1
+    if [ $NET = rndis.usb0 ] && mkdir $G/functions/rndis.usb0 2>/dev/null; then
+        :
+    else
+        NET=ecm.usb0
+        mkdir $G/functions/ecm.usb0 || exit 1
+    fi
+    cd $G || exit 1
     echo 0x1d6b > idVendor          # Linux Foundation
     echo 0x0104 > idProduct         # multifunction composite gadget
     echo 0x0100 > bcdDevice
@@ -34,14 +53,14 @@ start)
     echo "Serial, network and USB drive" > configs/c.1/strings/0x409/configuration
     echo 500 > configs/c.1/MaxPower
 
-    echo 02:46:41:54:48:01 > functions/ecm.usb0/dev_addr
-    echo 02:46:41:54:48:02 > functions/ecm.usb0/host_addr
+    echo 02:46:41:54:48:01 > functions/$NET/dev_addr
+    echo 02:46:41:54:48:02 > functions/$NET/host_addr
     L=functions/mass_storage.0/lun.0
     echo 1 > $L/removable
     echo 0 > $L/ro
     echo "Fathom  microSD" > $L/inquiry_string
 
-    ln -s $G/functions/acm.GS0 $G/functions/ecm.usb0 $G/functions/mass_storage.0 configs/c.1/
+    ln -s $G/functions/acm.GS0 $G/functions/$NET $G/functions/mass_storage.0 configs/c.1/
     # (the controller is set up beside the kernel's other drivers,
     # driver_async_probe: almost always long done; 3 s for it at most)
     i=0

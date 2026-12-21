@@ -23,6 +23,8 @@ G=/sys/kernel/config/usb_gadget/fathom
 C=$G/configs/c.1
 A=$G/functions/uac2.0
 K=$G/functions/hid.keys
+# The network function S30usbgadget made: RNDIS on hw3, ECM on hw2/hw4
+NET=$( [ -d $G/functions/rndis.usb0 ] && echo rndis.usb0 || echo ecm.usb0 )
 
 say() { echo "usbgadget: $1"; }
 
@@ -32,7 +34,7 @@ udc=$(ls /sys/class/udc | head -n 1)
 unbind() { echo "" > $G/UDC 2>/dev/null; }
 bind() { echo "$udc" > $G/UDC; }
 link_normal() {
-    for f in acm.GS0 ecm.usb0 mass_storage.0; do
+    for f in acm.GS0 $NET mass_storage.0; do
         [ -L $C/$f ] || ln -s $G/functions/$f $C/
     done
 }
@@ -51,7 +53,7 @@ case "$1" in
 dac)
     [ -L $C/uac2.0 ] && exit 0
     unbind
-    rm -f $C/mass_storage.0 $C/acm.GS0 $C/ecm.usb0
+    rm -f $C/mass_storage.0 $C/acm.GS0 $C/$NET
     if [ ! -d $A ]; then
         mkdir $A || { normal; say "no USB audio function"; exit 1; }
         echo 0 > $A/p_chmask                  # nothing from the H2 to the computer
