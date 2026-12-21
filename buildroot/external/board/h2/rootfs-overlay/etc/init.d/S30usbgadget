@@ -39,6 +39,15 @@ start)
         mkdir $G/functions/ecm.usb0 || exit 1
     fi
     cd $G || exit 1
+    if [ $NET = rndis.usb0 ]; then
+        # Windows matches RNDIS on the IAD's function class
+        # (USB\Class_EF&SubClass_04&Prot_01, rndiscmp.inf); the driver's
+        # default IAD (02/06/00) is an ECM one, which Windows calls
+        # "CDC ECM" and has no driver for. (Linux matches the interface.)
+        echo ef > functions/rndis.usb0/class
+        echo 04 > functions/rndis.usb0/subclass
+        echo 01 > functions/rndis.usb0/protocol
+    fi
     echo 0x1d6b > idVendor          # Linux Foundation
     echo 0x0104 > idProduct         # multifunction composite gadget
     echo 0x0100 > bcdDevice

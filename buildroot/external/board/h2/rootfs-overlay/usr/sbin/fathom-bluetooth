@@ -93,7 +93,17 @@ csr_on() {
 csr_off() {
     killall hciattach 2>/dev/null
     /usr/sbin/fathom-btpower off 2>/dev/null
-    sleep 0.3              # (let hciattach's tty close before rmmod: hci_uart is held by it)
+    # hciattach runs from the card: wait for it to be gone before returning,
+    # or a caller about to unmount the card (USB drive mode) finds it busy
+    # (a process's text still mapped there), and before rmmod: hci_uart is
+    # held by its tty.
+    i=0
+    while [ $i -lt 20 ] && [ -n "$(pidof hciattach)" ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    killall -9 hciattach 2>/dev/null
+    sleep 0.2
     for m in rfcomm hci_uart btbcm bluetooth crc16; do
         grep -q "^$m " $PROCMODS 2>/dev/null && rmmod $m 2>/dev/null
     done
