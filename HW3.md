@@ -1,0 +1,132 @@
+# Fathom on the H2 hardware revision 3 (stock V1.7 to V1.8)
+
+This branch adds the older H2 with stock firmware V1.7 to V1.8 (hardware
+revision 3: AIGO Eros Q V2.1, Surfans F20 V3.0-V3.3). The hw3 board was
+brought up from a stock V1.7/V1.8 player: `dmesg`, `/proc/mtd`, the bootloader
+and the stock scripts. It builds on the hw2 support (PR #13 in the upstream
+repository), which this branch also carries.
+
+## What differs from hw4 (and from hw2)
+
+| | hw4 | hw3 | hw2 |
+|---|---|---|---|
+| PMU | AXP2101 | AXP192 (ID 0x03), i2c2 0x34 | AXP192 |
+| Power key | PB31 | PB7 | PB7 |
+| Back key | PA18 | PD5 | PD5 |
+| LCD power | none (PB14 is headphone detect) | PB14, active high | PB14 |
+| Bluetooth `BT_REG_ON` | PC18 | PC19 | PC19 |
+| Bluetooth module | Broadcom CYW43438 | **Qualcomm CSR8811** (`/etc/csr8811.psr`) | BCM (per PR #13) |
+| USB-C controller | TCS1421 CFG1:CFG0 (PB30, PD5) | **TCS1421 CFG1 only (PB30)** | CFG1 only |
+| Panel | GC9308 (or ILI9342C on F20 v3.6) | **GC9308-class** (GC9A01-like init, inverted) | ILI9342C, positive |
+| Wi-Fi | BCM43438 on SDIO (MSC1) | **none** | none (disabled) |
+| Headphone / line-out detect | PB14 / PB22 | AXP192 GPIO0 / GPIO1 | AXP192 GPIO0 / GPIO1 |
+| Stock firmware | V1.9 - V2.4 | V1.7 - V1.8 | V1.4 - V1.6 |
+| Installer model | `erosq_2024` | `erosq` | `erosq` |
+
+The ES9018K2M DAC, headphone amplifier and output switch pins, the TCU PWM0
+backlight on PC25, the microSD slot, the scroll wheel on PB23/PB24 and the
+32 kHz clock on PB26 are the same as hw4/hw2. Confirmed against a stock
+player's dmesg (GPIO requests: 86 BT_PWR PC22, 62 TCS1421_CFG1 PB30, 46 LCD
+power PB14, 45 LCD reset PB13, 89 BL_PWR PC25, 83 BT_REG_ON PC19, 55/56
+scroll PB23/PB24, 42/43 microSD power/card-detect PB10/PB11, audio pins
+PB5/PB6/PB8/PB9/PB12/PB15/PB21).
+
+### USB-C
+
+hw3's TCS1421 has only CFG1 (PB30, GPIO 62); there is no CFG0 (`PD5` is the
+Back key). CFG1 low selects the UFP (sink) role, which is also what the stock
+firmware requests. A USB-C to USB-C cable therefore works as a sink (charging
+and a data connection to a computer). The port cannot be switched to host, so
+there is no USB DAC input and no 5 V output, exactly as on hw2.
+
+### Display
+
+hw3 uses the GC9308-class panel introduced with this revision: Rockbox's
+`erosqnative_lcd_cmd_enable_gc9308` sequence (from the EROS Q V2.1
+`uboot.bin`), with the same init as hw4's GC9308. The hw3 device tree asks for
+`ingenic,panel = "gc9308"`. The driver still tries to read the panel ID and
+falls back to the device tree when it does not recognise it.
+
+## Flash layout and the recovery partition
+
+A stock hw3's `/proc/mtd` (the hw4 layout is the same; confirmed on the
+player):
+
+| dev | size | name | use |
+|---|---|---|---|
+| mtd0 | 512 KiB | uboot | HiBy bootloader; **Fathom's installer replaces only this** |
+| mtd1 | 2.5 MiB | logo | boot logo |
+| mtd2 | 6 MiB | kernel | stock kernel (`0x300000`) |
+| mtd3 | 7 MiB | recovery | **HiBy recovery / updater. Fathom never writes it.** |
+| mtd4 | 64 MiB | rootfs | stock rootfs (`0x1000000`) |
+| mtd5 | 48 MiB | data | stock user data |
+
+**Do not touch mtd3 (recovery).** The stock updater is what installs Fathom's
+bootloader, and Fathom's installer UPT lists only `bootloader`. Fathom's
+uninstall goes through HiBy's recovery (the CPM scratch register signal
+`0x1a1a`), which writes whatever the stock update file says; it does not
+rewrite the recovery partition.
+
+Recovery mode from a stock player: hold **Volume Up + Power** (or run
+System Settings > Firmware Update). Hold **Menu** while plugging in USB for
+the Ingenic USB boot mode (`jztool`).
+
+## What changed in the tree
+
+- `buildroot/external/board/h2/patches/linux/0042-...`: the hw2 board option
+  and `hifiwalker-h2-hw2.dts` (from PR #13).
+- `.../0043-...`: the AXP192 battery, charger and jack monitor driver
+  (`x-powers,axp192-battery-ro`) used by both hw2 and hw3.
+- `.../0044-...`: `ingenic,invert-panel` device-tree property (hw4 sets it,
+  hw3/hw2 do not).
+- `.../0045-...`: the hw3 board option and `hifiwalker-h2-hw3.dts` (this
+  branch). Same pins as hw2; GC9308-class panel; no Wi-Fi; Bluetooth left
+  off (see below).
+- `buildroot/external/board/h2/linux-hw3.fragment` and
+  `buildroot/external/configs/fathom_h2_hw3_defconfig`: the hw3 kernel
+  configuration.
+- `device/usbrole.c`: a missing TCS1421 CFG0 leaves the port sink-only
+  (correct for hw3 too).
+
+## Build
+
+The project's Docker build, with the hw3 knobs:
+
+```sh
+docker/run.sh sh -c 'FATHOM_DEFCONFIG=fathom_h2_hw3_defconfig buildroot/build.sh'
+docker/run.sh sh -c 'H2_BOOTLOADER_TARGET=erosqnative_v3 bootloader/build.sh'
+docker/run.sh sh -c 'UPT_MODEL=erosq tools/release/make-upt.sh \
+    build/bootloader/bootloader.erosq build/bootloader/fathom-hw3-install.upt'
+```
+
+`erosqnative_v3` is Rockbox's bootloader target for hw3 (hw2 uses
+`erosqnative`; hw4 uses `erosqnative_v4`). The SD files are in
+`build/images/sd/`: `uImage`, `linux_cmdline.txt` and `fathom/`. The kernel
+has the hw3 device tree built in (`CONFIG_X1000_HIFIWALKER_H2_HW3=y`).
+
+## Install
+
+1. Use a FAT32 card. Copy `build/images/sd/` to its top and your music into
+   `Music/`.
+2. Copy `fathom-hw3-install.upt` to the top of the card as `update.upt`.
+3. Put the card in the H2 and run System Settings > Firmware Update from the
+   stock firmware. It installs Fathom's bootloader and restarts into Fathom.
+
+Hold Vol+ at power-on for the bootloader menu. Play starts the stock
+firmware. The menu's Debug tools > Dump entire flash writes `flash.img` to
+the card; do that before relying on the player.
+
+## Known limits of this branch
+
+- **Bluetooth is not done.** hw3 has a Qualcomm CSR8811 on UART0 (the stock
+  firmware loads `/etc/csr8811.psr` over BCSP and then attaches HCI at
+  3 Mbaud). That is not the Broadcom serdev part Fathom uses on hw4/hw2, so
+  the hw3 device tree leaves UART0 off and Bluetooth is unavailable for now.
+- **No Wi-Fi.** hw3 has no Wi-Fi module.
+- **USB is peripheral only** (TCS1421 CFG1 only): no USB DAC input, no 5 V
+  out; the gadget side (drive, network, serial, USB DAC device) works.
+- The AXP192 has no fuel gauge; capacity comes from the Rockbox open-circuit
+  voltage curve and sags under load.
+- Display: GC9308-class panel with the GC9308 init; if colours or orientation
+  are off on a particular unit, check the `ingenic,panel` / `ingenic,invert-panel`
+  properties in the hw3 device tree.

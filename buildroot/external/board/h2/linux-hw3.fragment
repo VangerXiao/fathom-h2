@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Fathom H2, hardware revision 3 (stock firmware V1.7-V1.8).
+# Applied after linux.fragment, which is written for hardware revision 4.
+# The differences: AXP192 PMU, the hw3 board device tree (GC9308-class panel,
+# no Wi-Fi, CSR8811 Bluetooth not wired up yet).
+
+# CONFIG_X1000_HIFIWALKER_H2 is not set
+CONFIG_X1000_HIFIWALKER_H2_HW3=y
+
+# The AXP192 monitor also carries the headphone/line-out detects
+CONFIG_BATTERY_AXP192_RO=y
