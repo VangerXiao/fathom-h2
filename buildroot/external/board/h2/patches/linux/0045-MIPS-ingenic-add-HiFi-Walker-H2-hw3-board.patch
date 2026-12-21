@@ -22,7 +22,7 @@ diff -Naur a/arch/mips/boot/dts/ingenic/Makefile b/arch/mips/boot/dts/ingenic/Ma
 diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts
 --- a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts
 +++ b/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts
-@@ -0,0 +1,420 @@
+@@ -0,0 +1,405 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * HiFi Walker H2 digital audio player (AIGO Eros Q family, hardware rev 3):
@@ -248,21 +248,6 @@ diff -Naur a/arch/mips/boot/dts/ingenic/hifiwalker-h2-hw3.dts b/arch/mips/boot/d
 +		regulator-max-microvolt = <5000000>;
 +		gpio = <&gpb 25 GPIO_ACTIVE_HIGH>;	/* USB_DRVVBUS */
 +		enable-active-high;
-+	};
-+
-+	/*
-+	 * Bluetooth module power (stock BT_PWR). hw3's CSR8811 has no kernel
-+	 * driver: fathom-btpower (userspace) switches BT_PWR (PC22) and BT_REG_ON
-+	 * (PC19) only while Bluetooth is on, so this regulator has no consumer.
-+	 */
-+	bt_vbat: regulator-bt {
-+		compatible = "regulator-fixed";
-+		regulator-name = "bt-vbat";
-+		regulator-min-microvolt = <3300000>;
-+		regulator-max-microvolt = <3300000>;
-+		gpio = <&gpc 22 GPIO_ACTIVE_HIGH>;	/* BT_PWR */
-+		enable-active-high;
-+		startup-delay-us = <10000>;
 +	};
 +
 +};
