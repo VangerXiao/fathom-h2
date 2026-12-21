@@ -165,9 +165,19 @@ the card; do that before relying on the player.
   hci0 or modules left; two start/stop cycles in a row were clean). Pairing
   with headphones, A2DP playback and AVRCP were not tried (no Bluetooth
   headphones available for the test).
-- **Power off / USB-C DAC host mode not tested on the device.** The AXP192
-  driver registers a power-off handler (`REG 0x32` bit 7); host mode needs a
-  USB-C DAC to try.
+- **USB-C DAC host mode works** (tested with a KT USB Audio, 31b2:0010,
+  full-speed): unplugging the computer and attaching the DAC made `usbrole`
+  find it (`bus: if01 31b2:0010(3)`), load `snd-usb-audio` (`USB audio driver
+  loaded (87 ms)`) and the player play through it (`usb dac: card 1 KT USB
+  Audio (31b2:0010), hardware volume, -4000 cdB`), with the DAC's name shown.
+  The USB-C port is DRP with CFG1 high: device to a computer, host to a DAC.
+  While switching from gadget to host `dwc2` logs a few FIFO-flush timeouts;
+  they did not stop the switch. Volume is the DAC's own UAC control (1 dB a
+  step); this DAC's lowest step is -50 dB (Fathom records it as `-5000` in
+  `fathom/volume-usb-31b2-0010`), which is quiet but not mute, and Fathom does
+  not set a mute switch - normal for this DAC and the same on hw4.
+- **Power off works** (AXP192, tested by hand on the device: the player powers
+  off and back on).
 - **No Wi-Fi.** hw3 has no Wi-Fi module.
 - **USB-C role on hw3 is CFG1-only DRP, kept high** (CFG1=0 gave no USB
   gadget on the player). The gadget side (drive, network, serial, USB DAC
